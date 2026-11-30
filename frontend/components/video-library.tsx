@@ -5,7 +5,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useAuth } from "@/components/auth-provider";
 import { resolveAnalysisApiUrl, resolveApiUrl } from "@/lib/api-session.mjs";
 import { filterDetections, formatElapsed, skipTarget, summarizeDetections, visibleAt } from "@/lib/analysis.mjs";
-import { analyzeVideo, getAnalysis, listVideos, playbackUrl, type Analysis, type LibraryVideo } from "@/lib/library.mjs";
+import { analyzeVideo, deleteVideo, getAnalysis, listVideos, playbackUrl, type Analysis, type LibraryVideo } from "@/lib/library.mjs";
 
 export function VideoLibrary() {
   const auth = useAuth();
@@ -19,6 +19,7 @@ export function VideoLibrary() {
   const [playing, setPlaying] = useState<{ id: string; url: string } | null>(null);
   const [analyses, setAnalyses] = useState<Record<string, Analysis>>({});
   const [analyzing, setAnalyzing] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
   const [analysisStartedAt, setAnalysisStartedAt] = useState(0);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [threshold, setThreshold] = useState(0.25);
@@ -27,6 +28,7 @@ export function VideoLibrary() {
   const videoRef = useRef<HTMLVideoElement>(null);
   const playRequest = useRef(0);
   const analysisVersion = useRef<Record<string, number>>({});
+  const deletedIds = useRef(new Set<string>());
   const currentAnalysis = playing ? analyses[playing.id] : null;
   const detections = useMemo(() => currentAnalysis ? filterDetections(currentAnalysis.detections, threshold, selectedTrack) : [], [currentAnalysis, threshold, selectedTrack]);
   const summary = currentAnalysis ? summarizeDetections(detections, currentAnalysis.duration) : null;
@@ -41,7 +43,7 @@ export function VideoLibrary() {
         if (!api) throw new Error("API configuration is unavailable.");
         return listVideos(api, await user.getIdToken());
       })
-      .then((items) => { if (!cancelled) { setVideos(items); setHasMore(items.length === 100); } })
+      .then((items) => { if (!cancelled) { setVideos(items.filter((item) => !deletedIds.current.has(item.id))); setHasMore(items.length === 100); } })
       .catch(() => { if (!cancelled) setError("Could not load the video library. Please try again."); })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
@@ -62,7 +64,7 @@ export function VideoLibrary() {
     try {
       const nextPage = page + 1;
       const items = await listVideos(api, await user.getIdToken(), fetch, nextPage);
-      setVideos((previous) => [...previous, ...items.filter((item) => !previous.some((video) => video.id === item.id))]);
+      setVideos((previous) => [...previous, ...items.filter((item) => !deletedIds.current.has(item.id) && !previous.some((video) => video.id === item.id))]);
       setPage(nextPage);
       setHasMore(items.length === 100);
     } catch {
@@ -73,7 +75,7 @@ export function VideoLibrary() {
   }
 
   async function toggleVideo(id: string) {
-    if (!user) return;
+    if (!user || deletingId) return;
     videoRef.current?.pause();
     if (playing?.id === id) {
       ++playRequest.current;
@@ -109,7 +111,7 @@ export function VideoLibrary() {
   }
 
   async function analyze(id: string) {
-    if (!user || analyzing) return;
+    if (!user || analyzing || deletingId) return;
     const api = resolveAnalysisApiUrl(process.env.NEXT_PUBLIC_ANALYSIS_API_URL, process.env.NEXT_PUBLIC_API_URL, window.location.hostname);
     if (!api) { setError("Analysis API configuration is unavailable."); return; }
     setAnalyzing(id);
@@ -128,6 +130,37 @@ export function VideoLibrary() {
     }
   }
 
+  async function removeVideo(video: LibraryVideo) {
+    if (!user || analyzing || deletingId) return;
+    if (!window.confirm(`Delete ${video.filename} and its detections? This cannot be undone in the app.`)) return;
+    const api = resolveApiUrl(process.env.NEXT_PUBLIC_API_URL, window.location.hostname);
+    if (!api) { setError("API configuration is unavailable."); return; }
+    setDeletingId(video.id);
+    setError("");
+    try {
+      await deleteVideo(api, await user.getIdToken(), video.id);
+      deletedIds.current.add(video.id);
+      ++playRequest.current;
+      analysisVersion.current[video.id] = (analysisVersion.current[video.id] ?? 0) + 1;
+      if (playing?.id === video.id) {
+        videoRef.current?.pause();
+        setPlaying(null);
+        setCurrentTime(0);
+        setSelectedTrack(null);
+      }
+      setVideos((previous) => previous.filter((item) => item.id !== video.id));
+      setAnalyses((previous) => {
+        const next = { ...previous };
+        delete next[video.id];
+        return next;
+      });
+    } catch (error) {
+      setError(error instanceof Error ? error.message : "Could not delete video. Please retry.");
+    } finally {
+      setDeletingId(null);
+    }
+  }
+
   return <section>
     <h1 className="mb-3 text-3xl font-bold">Video Library</h1>
     <p className="mb-6 text-muted-foreground">Your uploaded videos are private to your account.</p>
@@ -141,11 +174,14 @@ export function VideoLibrary() {
           <span className="rounded-full border border-border px-2 py-0.5 text-xs text-muted-foreground">{analyses[video.id] || video.has_analysis ? "Analyzed" : "Not analyzed"}</span>
         </div>
         <p className="text-sm text-muted-foreground">{Math.round(video.duration)} seconds · {(video.size / 1024 / 1024).toFixed(2)} MiB</p>
-        <button type="button" className="mt-3 rounded-lg bg-primary px-4 py-2 font-semibold text-primary-foreground" aria-expanded={playing?.id === video.id} aria-controls={`video-panel-${video.id}`} onClick={() => void toggleVideo(video.id)}>
+        <button type="button" className="mt-3 rounded-lg bg-primary px-4 py-2 font-semibold text-primary-foreground" aria-expanded={playing?.id === video.id} aria-controls={`video-panel-${video.id}`} disabled={deletingId !== null} onClick={() => void toggleVideo(video.id)}>
           {playing?.id === video.id ? "Close video" : "Open video"}
         </button>
-        <button type="button" className="ml-3 mt-3 rounded-lg border border-border px-4 py-2" disabled={analyzing !== null} onClick={() => void analyze(video.id)}>
+        <button type="button" className="ml-3 mt-3 rounded-lg border border-border px-4 py-2" disabled={analyzing !== null || deletingId !== null} onClick={() => void analyze(video.id)}>
           {analyzing === video.id ? "Analyzing…" : "Analyze"}
+        </button>
+        <button type="button" className="ml-3 mt-3 rounded-lg border border-destructive px-4 py-2 text-destructive" disabled={analyzing !== null || deletingId !== null} onClick={() => void removeVideo(video)} aria-label={`Delete video ${video.filename}`}>
+          {deletingId === video.id ? "Deleting…" : "Delete video"}
         </button>
         {analyzing === video.id && <p aria-live="off" className="mt-2 text-sm text-muted-foreground">Estimated wait: up to about 10 minutes · Elapsed: {formatElapsed(elapsedSeconds)}. This is a rough wait estimate, not live progress.</p>}
         {analyses[video.id] && playing?.id !== video.id && <p className="mt-2 text-sm text-muted-foreground">Analysis ready. Open this video to review detections.</p>}

@@ -98,7 +98,7 @@ def create_app(
     app.add_middleware(
         CORSMiddleware,
         allow_origins=origins,
-        allow_methods=["GET", "POST"],
+        allow_methods=["GET", "POST", "DELETE"],
         allow_headers=["Authorization", "Content-Type"],
     )
 
@@ -186,6 +186,33 @@ def create_app(
                 status_code=503, detail="Video playback is unavailable."
             ) from None
         return {"url": url}
+
+    @app.delete("/api/videos/{video_id}", status_code=204)
+    def delete_video(
+        video_id: str,
+        response: Response,
+        account: Annotated[Account, Depends(current_account)],
+    ):
+        response.headers["Cache-Control"] = "no-store"
+        cloud = get_upload_cloud()
+        try:
+            state = cloud.delete_video(video_id, account.uid)
+        except (
+            GoogleAPICallError,
+            GoogleAuthError,
+            RequestException,
+            OSError,
+            ValueError,
+        ):
+            raise HTTPException(
+                status_code=503, detail="Video deletion is unavailable. Please retry."
+            ) from None
+        if state == "missing":
+            raise HTTPException(status_code=404, detail="Video not found.")
+        if state == "busy":
+            raise HTTPException(
+                status_code=409, detail="Wait for analysis to finish before deleting."
+            )
 
     @app.post("/api/videos/{video_id}/analyze")
     def analyze(

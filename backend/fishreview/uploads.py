@@ -108,6 +108,67 @@ class GoogleUploadCloud:
         snapshot = self.db.collection("uploads").document(upload_id).get()
         return snapshot.to_dict() if snapshot.exists else None
 
+    def delete_video(self, video_id, uid):
+        from google.api_core.exceptions import NotFound
+        from google.cloud import firestore
+
+        document = self.db.collection("uploads").document(video_id)
+
+        @firestore.transactional
+        def reserve(transaction):
+            snapshot = document.get(transaction=transaction)
+            record = snapshot.to_dict() if snapshot.exists else None
+            if (
+                not record
+                or record.get("id") != video_id
+                or record.get("uid") != uid
+                or record.get("status") not in {"uploaded", "deleting"}
+                or record.get("object_path") != object_path(uid, video_id)
+                or not record.get("generation")
+            ):
+                return None
+            started = record.get("analysis_started_at")
+            if record.get("analysis_state") == "running" and (
+                not isinstance(started, datetime)
+                or datetime.now(UTC) - started < timedelta(minutes=10)
+            ):
+                return "busy"
+            video_generation = int(record["generation"])
+            if video_generation <= 0:
+                raise ValueError("Invalid video generation.")
+            objects = [(record["object_path"], video_generation)]
+            pointer = record.get("analysis")
+            if pointer:
+                prefix = f"analysis/{quote(uid, safe='')}/{video_id}/"
+                if (
+                    not isinstance(pointer, dict)
+                    or not isinstance(pointer.get("path"), str)
+                    or not pointer["path"].startswith(prefix)
+                ):
+                    raise ValueError("Invalid analysis path.")
+                generation = int(pointer["generation"])
+                if generation <= 0:
+                    raise ValueError("Invalid analysis generation.")
+                objects.append((pointer["path"], generation))
+            if record.get("analysis_state") != "deleting":
+                transaction.update(document, {"analysis_state": "deleting"})
+            return objects
+
+        objects = reserve(self.db.transaction())
+        if objects is None:
+            return "missing"
+        if objects == "busy":
+            return "busy"
+        for path, generation in objects:
+            try:
+                self.bucket.blob(path, generation=generation).delete(
+                    if_generation_match=generation, timeout=30
+                )
+            except NotFound:
+                pass  # A failed earlier attempt may have removed this generation.
+        document.delete(timeout=30)
+        return "deleted"
+
     def reserve_verification(self, upload_id, uid):
         from google.cloud import firestore
 
@@ -274,6 +335,8 @@ class GoogleUploadCloud:
                 or not record.get("generation")
             ):
                 return "missing", None
+            if record.get("analysis_state") == "deleting":
+                return "busy", None
             if record.get("analysis"):
                 return "ready", None
             started = record.get("analysis_started_at")

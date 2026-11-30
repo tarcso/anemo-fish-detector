@@ -324,3 +324,55 @@ def test_playback_url_is_only_signed_for_the_owner_of_a_completed_video():
         "url": "https://storage.googleapis.com/private-video?signature=temporary"
     }
     assert cloud.signed
+
+
+def test_delete_video_requires_owner_and_removes_the_owned_record():
+    class Cloud:
+        def __init__(self):
+            self.calls = []
+
+        def delete_video(self, video_id, uid):
+            self.calls.append((video_id, uid))
+            return "deleted" if (video_id, uid) == ("a", "owner") else "missing"
+
+    cloud = Cloud()
+    app = create_app(Settings(), upload_cloud=cloud)
+    app.dependency_overrides[current_account] = lambda: Account(uid="other")
+    with TestClient(app) as client:
+        assert client.delete("/api/videos/a").status_code == 404
+        app.dependency_overrides[current_account] = lambda: Account(uid="owner")
+        response = client.delete("/api/videos/a")
+    assert response.status_code == 204
+    assert response.headers["cache-control"] == "no-store"
+    assert cloud.calls == [("a", "other"), ("a", "owner")]
+
+
+def test_delete_video_blocks_active_analysis_and_reports_retryable_failure():
+    class Cloud:
+        state = "busy"
+
+        def delete_video(self, video_id, uid):
+            assert (video_id, uid) == ("a", "owner")
+            if self.state == "failed":
+                raise OSError("Temporary storage failure")
+            return self.state
+
+    cloud = Cloud()
+    app = create_app(Settings(), upload_cloud=cloud)
+    app.dependency_overrides[current_account] = lambda: Account(uid="owner")
+    with TestClient(app) as client:
+        assert client.delete("/api/videos/a").status_code == 409
+        cloud.state = "failed"
+        response = client.delete("/api/videos/a")
+        assert response.status_code == 503
+        assert "retry" in response.json()["detail"].lower()
+        preflight = client.options(
+            "/api/videos/a",
+            headers={
+                "Origin": "http://localhost:3000",
+                "Access-Control-Request-Method": "DELETE",
+                "Access-Control-Request-Headers": "Authorization",
+            },
+        )
+    assert preflight.status_code == 200
+    assert "DELETE" in preflight.headers["access-control-allow-methods"]

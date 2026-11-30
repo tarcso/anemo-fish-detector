@@ -46,7 +46,7 @@ test("each video row has an accessible open/close control instead of a Play butt
 test("closing or switching a video pauses playback immediately", () => {
   const component = source.getText(source);
   const toggle = component.slice(component.indexOf("async function toggleVideo"), component.indexOf("async function analyze"));
-  assert.match(toggle, /if \(!user\) return;\s*videoRef\.current\?\.pause\(\);\s*if \(playing\?\.id === id\)/);
+  assert.match(toggle, /if \(!user \|\| deletingId\) return;\s*videoRef\.current\?\.pause\(\);\s*if \(playing\?\.id === id\)/);
 });
 
 test("library rows show saved analysis status before opening a video", () => {
@@ -66,4 +66,24 @@ test("only the running analysis shows an estimated wait and ticking elapsed time
   assert.match(estimate.getText(source), /Estimated wait: up to about 10 minutes/);
   assert.match(estimate.getText(source), /formatElapsed\(elapsedSeconds\)/);
   assert.match(component, /analyzing === video\.id && <p aria-live="off"/);
+});
+
+test("a video can be deleted with its detections only after confirmation", () => {
+  const [button] = elements("button", "Delete video");
+  assert.ok(button, "missing delete control");
+  assert.match(button.openingElement.getText(source), /disabled=\{analyzing !== null \|\| deletingId !== null\}/);
+  assert.match(button.openingElement.getText(source), /removeVideo\(video\)/);
+  const component = source.getText(source);
+  assert.match(component, /window\.confirm\(`Delete \$\{video\.filename\} and its detections\? This cannot be undone in the app\.`\)/);
+  assert.match(component, /await deleteVideo\(api, await user\.getIdToken\(\), video\.id\)/);
+  assert.match(component, /deletedIds\.current\.add\(video\.id\)/);
+  assert.match(component, /videoRef\.current\?\.pause\(\)/);
+});
+
+test("other actions are disabled while deletion is pending", () => {
+  const [open] = elements("button", "Open video");
+  const [analyze] = elements("button", "Analyze");
+  assert.ok(open && analyze);
+  assert.match(open.openingElement.getText(source), /disabled=\{deletingId !== null\}/);
+  assert.match(analyze.openingElement.getText(source), /disabled=\{analyzing !== null \|\| deletingId !== null\}/);
 });

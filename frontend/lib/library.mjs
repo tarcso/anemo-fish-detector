@@ -49,3 +49,24 @@ export async function analyzeVideo(api, token, id, fetcher = fetch) {
   if (!response.ok) throw new Error("Could not analyze video.");
   return response.json();
 }
+
+export async function deleteVideo(api, token, id, fetcher = fetch) {
+  const request = () => fetcher(`${api}/api/videos/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+    headers: { Authorization: `Bearer ${token}` },
+    redirect: "error",
+    cache: "no-store",
+    signal: AbortSignal.timeout(120000),
+  });
+  let response;
+  try {
+    response = await request();
+  } catch {
+    response = await request();
+  }
+  if (response.status === 503) response = await request();
+  if (response.status !== 204 && response.status !== 404) {
+    const error = await response.json().catch(() => ({}));
+    throw new Error(typeof error.detail === "string" ? error.detail : "Could not delete video. Please retry.");
+  }
+}

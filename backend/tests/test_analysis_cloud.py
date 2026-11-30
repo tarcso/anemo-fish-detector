@@ -1,6 +1,10 @@
 import json
 from datetime import UTC, datetime
 from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from google.api_core.exceptions import NotFound
 
 from fishreview.uploads import GoogleUploadCloud
 
@@ -9,7 +13,12 @@ def test_firestore_reservation_is_single_flight_and_limits_retries(monkeypatch):
     from google.cloud import firestore
 
     monkeypatch.setattr(firestore, "transactional", lambda function: function)
-    record = {"id": "video", "uid": "owner", "status": "uploaded", "generation": "42"}
+    record: dict[str, Any] = {
+        "id": "video",
+        "uid": "owner",
+        "status": "uploaded",
+        "generation": "42",
+    }
 
     class Document:
         def get(self, transaction=None):
@@ -35,6 +44,9 @@ def test_firestore_reservation_is_single_flight_and_limits_retries(monkeypatch):
     record["analysis_attempts"] = 3
     record["analysis_state"] = "failed"
     assert cloud.reserve_analysis("video", "owner") == ("limit", None)
+    record["analysis_state"] = "deleting"
+    record["analysis"] = {"path": "analysis/owner/video/result.json", "generation": "2"}
+    assert cloud.reserve_analysis("video", "owner") == ("busy", None)
 
 
 def test_active_lease_is_renewed_only_by_its_owner(monkeypatch):
@@ -124,3 +136,209 @@ def test_analysis_is_written_to_private_storage_and_referenced_in_firestore(
     record["analysis"] = pointer
     assert cloud.read_analysis(record) == result
     assert json.loads(sent["data"]) == result
+
+
+def test_deleting_owned_video_removes_exact_video_and_analysis_generations(monkeypatch):
+    from google.cloud import firestore
+
+    monkeypatch.setattr(firestore, "transactional", lambda function: function)
+    record = {
+        "id": "video",
+        "uid": "owner",
+        "status": "uploaded",
+        "object_path": "uploads/owner/video",
+        "generation": "42",
+        "analysis": {"path": "analysis/owner/video/result.json", "generation": "12"},
+    }
+    state = {"deleted": False}
+    removed = []
+
+    class Document:
+        def get(self, transaction=None):
+            return SimpleNamespace(
+                exists=not state["deleted"], to_dict=lambda: record.copy()
+            )
+
+        def delete(self, **kwargs):
+            state["deleted"] = True
+
+    class Transaction:
+        def update(self, document, fields):
+            record.update(fields)
+
+    class Blob:
+        def __init__(self, path, generation):
+            self.path = path
+            self.generation = generation
+
+        def delete(self, **kwargs):
+            assert kwargs["if_generation_match"] == self.generation
+            removed.append((self.path, self.generation))
+
+    cloud = object.__new__(GoogleUploadCloud)
+    monkeypatch.setattr(
+        cloud,
+        "db",
+        SimpleNamespace(
+            collection=lambda _: SimpleNamespace(document=lambda _: Document()),
+            transaction=lambda: Transaction(),
+        ),
+        raising=False,
+    )
+    monkeypatch.setattr(
+        cloud,
+        "bucket",
+        SimpleNamespace(blob=lambda path, generation: Blob(path, generation)),
+        raising=False,
+    )
+    assert cloud.delete_video("video", "other") == "missing"
+    assert not removed and not state["deleted"]
+    assert cloud.delete_video("video", "owner") == "deleted"
+    assert removed == [
+        ("uploads/owner/video", 42),
+        ("analysis/owner/video/result.json", 12),
+    ]
+    assert record["status"] == "uploaded"
+    assert record["analysis_state"] == "deleting"
+    assert state["deleted"]
+    assert cloud.delete_video("video", "owner") == "missing"
+
+
+def test_deletion_refuses_to_interrupt_active_analysis(monkeypatch):
+    from google.cloud import firestore
+
+    monkeypatch.setattr(firestore, "transactional", lambda function: function)
+    record = {
+        "id": "video",
+        "uid": "owner",
+        "status": "uploaded",
+        "object_path": "uploads/owner/video",
+        "generation": "42",
+        "analysis_state": "running",
+        "analysis_started_at": datetime.now(UTC),
+    }
+
+    class Document:
+        def get(self, transaction=None):
+            return SimpleNamespace(exists=True, to_dict=lambda: record.copy())
+
+    class Transaction:
+        def update(self, document, fields):
+            raise AssertionError("active analysis must not be interrupted")
+
+    cloud = object.__new__(GoogleUploadCloud)
+    monkeypatch.setattr(
+        cloud,
+        "db",
+        SimpleNamespace(
+            collection=lambda _: SimpleNamespace(document=lambda _: Document()),
+            transaction=lambda: Transaction(),
+        ),
+        raising=False,
+    )
+    assert cloud.delete_video("video", "owner") == "busy"
+
+
+def test_deletion_retries_remaining_objects_after_a_partial_failure(monkeypatch):
+    from google.cloud import firestore
+
+    monkeypatch.setattr(firestore, "transactional", lambda function: function)
+    record = {
+        "id": "video",
+        "uid": "owner",
+        "status": "uploaded",
+        "object_path": "uploads/owner/video",
+        "generation": "42",
+        "analysis": {"path": "analysis/owner/video/result.json", "generation": "12"},
+    }
+    state = {"deleted": False, "fail_once": True}
+    removed = set()
+
+    class Document:
+        def get(self, transaction=None):
+            return SimpleNamespace(
+                exists=not state["deleted"], to_dict=lambda: record.copy()
+            )
+
+        def delete(self, **kwargs):
+            state["deleted"] = True
+
+    class Transaction:
+        def update(self, document, fields):
+            record.update(fields)
+
+    class Blob:
+        def __init__(self, path, generation):
+            self.path = path
+
+        def delete(self, **kwargs):
+            if self.path in removed:
+                raise NotFound("Already removed")
+            if self.path.startswith("analysis/") and state["fail_once"]:
+                state["fail_once"] = False
+                raise OSError("Temporary storage failure")
+            removed.add(self.path)
+
+    cloud = object.__new__(GoogleUploadCloud)
+    monkeypatch.setattr(
+        cloud,
+        "db",
+        SimpleNamespace(
+            collection=lambda _: SimpleNamespace(document=lambda _: Document()),
+            transaction=lambda: Transaction(),
+        ),
+        raising=False,
+    )
+    monkeypatch.setattr(
+        cloud,
+        "bucket",
+        SimpleNamespace(blob=lambda path, generation: Blob(path, generation)),
+        raising=False,
+    )
+    with pytest.raises(OSError):
+        cloud.delete_video("video", "owner")
+    assert record["status"] == "uploaded" and not state["deleted"]
+    assert record["analysis_state"] == "deleting"
+    assert removed == {"uploads/owner/video"}
+    assert cloud.delete_video("video", "owner") == "deleted"
+    assert removed == {"uploads/owner/video", "analysis/owner/video/result.json"}
+    assert state["deleted"]
+
+
+def test_deletion_rejects_foreign_analysis_pointer_without_marking_record(monkeypatch):
+    from google.cloud import firestore
+
+    monkeypatch.setattr(firestore, "transactional", lambda function: function)
+    record = {
+        "id": "video",
+        "uid": "owner",
+        "status": "uploaded",
+        "object_path": "uploads/owner/video",
+        "generation": "42",
+        "analysis": {
+            "path": "analysis/another-user/video/result.json",
+            "generation": "12",
+        },
+    }
+
+    class Document:
+        def get(self, transaction=None):
+            return SimpleNamespace(exists=True, to_dict=lambda: record.copy())
+
+    class Transaction:
+        def update(self, document, fields):
+            record.update(fields)
+
+    cloud = object.__new__(GoogleUploadCloud)
+    monkeypatch.setattr(
+        cloud,
+        "db",
+        SimpleNamespace(
+            collection=lambda _: SimpleNamespace(document=lambda _: Document()),
+            transaction=lambda: Transaction(),
+        ),
+        raising=False,
+    )
+    with pytest.raises(ValueError, match="Invalid analysis path"):
+        cloud.delete_video("video", "owner")
+    assert record["status"] == "uploaded"

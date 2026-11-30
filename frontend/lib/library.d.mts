@@ -14,4 +14,5 @@ export type Detection = { time: number; box: [number, number, number, number]; c
 export type Analysis = { duration: number; detections: Detection[]; summary: { unique_track_count: number; max_n: number; presence_intervals: [number, number][] } };
 export function getAnalysis(api: string, token: string, id: string, fetcher?: typeof fetch): Promise<Analysis | null>;
 export function analyzeVideo(api: string, token: string, id: string, fetcher?: typeof fetch): Promise<Analysis>;
+export function deleteVideo(api: string, token: string, id: string, fetcher?: typeof fetch): Promise<void>;
 export const ANALYSIS_TIMEOUT_MS: number;

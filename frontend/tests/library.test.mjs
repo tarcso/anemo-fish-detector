@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import { strict as assert } from "node:assert";
-import { ANALYSIS_TIMEOUT_MS, analyzeVideo, getAnalysis, listVideos, playbackUrl } from "../lib/library.mjs";
+import { ANALYSIS_TIMEOUT_MS, analyzeVideo, deleteVideo, getAnalysis, listVideos, playbackUrl } from "../lib/library.mjs";
 
 test("library requests only the signed-in user's videos and validates playback destination", async () => {
   const calls = [];
@@ -48,4 +48,43 @@ test("analysis requests carry the current token and POST waits for inference", a
   assert.equal(calls[1].options.headers.Authorization, "Bearer token");
   assert.equal(calls[1].options.redirect, "error");
   assert.equal(await getAnalysis("https://api.test", "token", "missing", async () => ({ status: 404, ok: false })), null);
+});
+
+test("deleting a video uses the current token and reports a running analysis", async () => {
+  let called;
+  await deleteVideo("https://api.test", "token", "a/b", async (url, options) => {
+    called = { url, options };
+    return { status: 204, ok: true };
+  });
+  assert.equal(called.url, "https://api.test/api/videos/a%2Fb");
+  assert.equal(called.options.method, "DELETE");
+  assert.equal(called.options.headers.Authorization, "Bearer token");
+  assert.equal(called.options.redirect, "error");
+  await assert.rejects(
+    deleteVideo("https://api.test", "token", "a", async () => ({
+      status: 409, ok: false, json: async () => ({ detail: "Wait for analysis to finish before deleting." }),
+    })),
+    /Wait for analysis to finish/,
+  );
+});
+
+test("a lost deletion response is reconciled by retrying an already removed video", async () => {
+  let attempts = 0;
+  await deleteVideo("https://api.test", "token", "a", async () => {
+    attempts += 1;
+    if (attempts === 1) throw new TypeError("Network response lost");
+    return { status: 404, ok: false, json: async () => ({ detail: "Video not found." }) };
+  });
+  assert.equal(attempts, 2);
+});
+
+test("a partial deletion failure is retried once before asking the user to retry", async () => {
+  let attempts = 0;
+  await deleteVideo("https://api.test", "token", "a", async () => {
+    attempts += 1;
+    return attempts === 1
+      ? { status: 503, ok: false, json: async () => ({ detail: "Video deletion is unavailable. Please retry." }) }
+      : { status: 204, ok: true };
+  });
+  assert.equal(attempts, 2);
 });
