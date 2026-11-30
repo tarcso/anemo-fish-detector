@@ -1,0 +1,50 @@
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import { strict as assert } from "node:assert";
+import ts from "typescript";
+
+const source = ts.createSourceFile(
+  "video-library.tsx",
+  readFileSync(new URL("../components/video-library.tsx", import.meta.url), "utf8"),
+  ts.ScriptTarget.Latest,
+  true,
+  ts.ScriptKind.TSX,
+);
+
+function elements(tag, text) {
+  const found = [];
+  function visit(node) {
+    if (ts.isJsxElement(node) && node.openingElement.tagName.getText(source) === tag && node.getText(source).includes(text)) found.push(node);
+    ts.forEachChild(node, visit);
+  }
+  visit(source);
+  return found;
+}
+
+function nearestDiv(node) {
+  for (let parent = node.parent; parent; parent = parent.parent) {
+    if (ts.isJsxElement(parent) && parent.openingElement.tagName.getText(source) === "div") return parent;
+  }
+  return null;
+}
+
+test("Skip to Action sits next to the fish track selector", () => {
+  const [trackSelector] = elements("label", "Fish track");
+  const [skipButton] = elements("button", "Skip to Action");
+  assert.ok(trackSelector && skipButton);
+  assert.ok(nearestDiv(skipButton) === nearestDiv(trackSelector), "button and selector should share the controls row");
+});
+
+test("each video row has an accessible open/close control instead of a Play button", () => {
+  const [toggle] = elements("button", "Close video");
+  assert.ok(toggle, "missing open/close control");
+  assert.match(toggle.getText(source), /Open video/);
+  assert.match(toggle.openingElement.getText(source), /aria-expanded=/);
+  assert.match(toggle.openingElement.getText(source), /toggleVideo\(video\.id\)/);
+});
+
+test("closing or switching a video pauses playback immediately", () => {
+  const component = source.getText(source);
+  const toggle = component.slice(component.indexOf("async function toggleVideo"), component.indexOf("async function analyze"));
+  assert.match(toggle, /if \(!user\) return;\s*videoRef\.current\?\.pause\(\);\s*if \(playing\?\.id === id\)/);
+});

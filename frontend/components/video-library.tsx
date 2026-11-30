@@ -64,8 +64,15 @@ export function VideoLibrary() {
     }
   }
 
-  async function play(id: string) {
+  async function toggleVideo(id: string) {
     if (!user) return;
+    videoRef.current?.pause();
+    if (playing?.id === id) {
+      ++playRequest.current;
+      setPlaying(null);
+      setCurrentTime(0);
+      return;
+    }
     const request = ++playRequest.current;
     const version = analysisVersion.current[id] ?? 0;
     setError("");
@@ -121,16 +128,16 @@ export function VideoLibrary() {
       {videos.map((video) => <li key={video.id} className="rounded-xl border border-border bg-card p-4">
         <p className="break-all font-semibold">{video.filename}</p>
         <p className="text-sm text-muted-foreground">{Math.round(video.duration)} seconds · {(video.size / 1024 / 1024).toFixed(2)} MiB</p>
-        <button type="button" className="mt-3 rounded-lg bg-primary px-4 py-2 font-semibold text-primary-foreground" onClick={() => void play(video.id)}>
-          Play {video.filename}
+        <button type="button" className="mt-3 rounded-lg bg-primary px-4 py-2 font-semibold text-primary-foreground" aria-expanded={playing?.id === video.id} aria-controls={`video-panel-${video.id}`} onClick={() => void toggleVideo(video.id)}>
+          {playing?.id === video.id ? "Close video" : "Open video"}
         </button>
         <button type="button" className="ml-3 mt-3 rounded-lg border border-border px-4 py-2" disabled={analyzing !== null} onClick={() => void analyze(video.id)}>
           {analyzing === video.id ? "Analyzing…" : "Analyze"}
         </button>
-        {analyses[video.id] && playing?.id !== video.id && <p className="mt-2 text-sm text-muted-foreground">Analysis ready. Play this video to review detections.</p>}
-        {playing?.id === video.id && <div className="mt-4">
+        {analyses[video.id] && playing?.id !== video.id && <p className="mt-2 text-sm text-muted-foreground">Analysis ready. Open this video to review detections.</p>}
+        {playing?.id === video.id && <div id={`video-panel-${video.id}`} className="mt-4">
           <div className="relative inline-block max-w-full align-top">
-            <video ref={videoRef} key={playing.url} className="block max-h-[70vh] max-w-full" controls autoPlay preload="metadata" src={playing.url} aria-label={video.filename} onTimeUpdate={(event) => setCurrentTime(event.currentTarget.currentTime)} onSeeked={(event) => setCurrentTime(event.currentTarget.currentTime)} />
+            <video ref={videoRef} key={playing.url} className="block max-h-[70vh] max-w-full" controls preload="metadata" src={playing.url} aria-label={video.filename} onTimeUpdate={(event) => setCurrentTime(event.currentTarget.currentTime)} onSeeked={(event) => setCurrentTime(event.currentTarget.currentTime)} />
             <div className="pointer-events-none absolute inset-0" aria-hidden="true">
               {visibleAt(detections, currentTime).map((detection, index) => <div key={`${detection.track_id}-${index}`} className="absolute border-2 border-lime-400" style={{ left: `${detection.box[0] * 100}%`, top: `${detection.box[1] * 100}%`, width: `${(detection.box[2] - detection.box[0]) * 100}%`, height: `${(detection.box[3] - detection.box[1]) * 100}%` }}>
                 <span className="absolute -top-6 left-0 whitespace-nowrap bg-lime-400 px-1 text-xs font-bold text-black">#{detection.track_id ?? "?"} · {Math.round(detection.confidence * 100)}%</span>
@@ -144,11 +151,11 @@ export function VideoLibrary() {
                 <option value="all">All tracks</option>
                 {[...new Set(currentAnalysis.detections.map((d) => d.track_id).filter((id): id is number => id !== null))].sort((a, b) => a - b).map((id) => <option key={id} value={id}>Track #{id}</option>)}
               </select></label>
+              {nextAction !== null && <button type="button" className="rounded-lg bg-primary px-4 py-2 font-semibold text-primary-foreground" onClick={() => { if (videoRef.current) videoRef.current.currentTime = nextAction; }}>
+                Skip to Action
+              </button>}
             </div>
             <p>Unique tracks: {summary?.unique_track_count} · MaxN: {summary?.max_n} · Presence: {summary?.presence_intervals.map(([start, end]) => `${start.toFixed(1)}–${end.toFixed(1)}s`).join(", ") || "none"}</p>
-            {nextAction !== null && <button type="button" className="rounded-lg bg-primary px-4 py-2 font-semibold text-primary-foreground" onClick={() => { if (videoRef.current) videoRef.current.currentTime = nextAction; }}>
-              Skip to Action
-            </button>}
           </div>}
         </div>}
       </li>)}
