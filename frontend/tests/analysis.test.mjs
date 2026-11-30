@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import { strict as assert } from "node:assert";
-import { filterDetections, summarizeDetections, visibleAt, skipTarget } from "../lib/analysis.mjs";
+import { filterDetections, formatElapsed, summarizeDetections, visibleAt, skipTarget } from "../lib/analysis.mjs";
 
 const detections = [
   { time: 0, confidence: 0.9, track_id: 1, box: [0.1, 0.1, 0.4, 0.4] },
@@ -33,4 +33,10 @@ test("skip appears only for a three-second fish-free stretch with later activity
   assert.equal(skipTarget(confident, 3, 8), null);
   assert.equal(skipTarget(confident, 5.5, 8), null);
   assert.equal(skipTarget([], 0, 8), null);
+});
+
+test("analysis wait time displays elapsed minutes and seconds", () => {
+  assert.equal(formatElapsed(0), "0:00");
+  assert.equal(formatElapsed(61), "1:01");
+  assert.equal(formatElapsed(600), "10:00");
 });

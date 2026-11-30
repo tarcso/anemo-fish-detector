@@ -91,7 +91,7 @@ export function VideoUpload() {
   }
   return <section>
     <h1 className="mb-3 text-3xl font-bold">Upload videos</h1>
-    <p className="mb-6 text-muted-foreground">MP4, MOV or WebM, up to 60 seconds and 250 MiB each.</p>
+    <p className="mb-6 text-muted-foreground">MP4, MOV or WebM, up to 70 seconds and 250 MiB each.</p>
     <div className="rounded-2xl border-2 border-dashed border-border bg-card p-8 text-center" onDragOver={(event) => event.preventDefault()} onDrop={(event) => { event.preventDefault(); add(event.dataTransfer.files); }}>
       <p className="mb-4">Drag and drop videos here, or choose files.</p>
       <label className="inline-block cursor-pointer rounded-lg bg-primary px-4 py-2 font-semibold text-primary-foreground">Choose videos<input className="sr-only" type="file" accept="video/mp4,video/quicktime,video/webm" multiple onChange={(event) => { if (event.target.files) add(event.target.files); event.target.value = ""; }} /></label>

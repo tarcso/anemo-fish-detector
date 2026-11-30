@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 
 import { useAuth } from "@/components/auth-provider";
 import { resolveAnalysisApiUrl, resolveApiUrl } from "@/lib/api-session.mjs";
-import { filterDetections, skipTarget, summarizeDetections, visibleAt } from "@/lib/analysis.mjs";
+import { filterDetections, formatElapsed, skipTarget, summarizeDetections, visibleAt } from "@/lib/analysis.mjs";
 import { analyzeVideo, getAnalysis, listVideos, playbackUrl, type Analysis, type LibraryVideo } from "@/lib/library.mjs";
 
 export function VideoLibrary() {
@@ -19,6 +19,8 @@ export function VideoLibrary() {
   const [playing, setPlaying] = useState<{ id: string; url: string } | null>(null);
   const [analyses, setAnalyses] = useState<Record<string, Analysis>>({});
   const [analyzing, setAnalyzing] = useState<string | null>(null);
+  const [analysisStartedAt, setAnalysisStartedAt] = useState(0);
+  const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [threshold, setThreshold] = useState(0.25);
   const [selectedTrack, setSelectedTrack] = useState<number | null>(null);
   const [currentTime, setCurrentTime] = useState(0);
@@ -44,6 +46,12 @@ export function VideoLibrary() {
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
   }, [user]);
+
+  useEffect(() => {
+    if (!analyzing) return;
+    const timer = window.setInterval(() => setElapsedSeconds(Math.floor((Date.now() - analysisStartedAt) / 1000)), 1000);
+    return () => window.clearInterval(timer);
+  }, [analyzing, analysisStartedAt]);
 
   async function loadMore() {
     if (!user || loadingMore) return;
@@ -105,6 +113,8 @@ export function VideoLibrary() {
     const api = resolveAnalysisApiUrl(process.env.NEXT_PUBLIC_ANALYSIS_API_URL, process.env.NEXT_PUBLIC_API_URL, window.location.hostname);
     if (!api) { setError("Analysis API configuration is unavailable."); return; }
     setAnalyzing(id);
+    setAnalysisStartedAt(Date.now());
+    setElapsedSeconds(0);
     setError("");
     const version = (analysisVersion.current[id] ?? 0) + 1;
     analysisVersion.current[id] = version;
@@ -137,6 +147,7 @@ export function VideoLibrary() {
         <button type="button" className="ml-3 mt-3 rounded-lg border border-border px-4 py-2" disabled={analyzing !== null} onClick={() => void analyze(video.id)}>
           {analyzing === video.id ? "Analyzing…" : "Analyze"}
         </button>
+        {analyzing === video.id && <p aria-live="off" className="mt-2 text-sm text-muted-foreground">Estimated wait: up to about 10 minutes · Elapsed: {formatElapsed(elapsedSeconds)}. This is a rough wait estimate, not live progress.</p>}
         {analyses[video.id] && playing?.id !== video.id && <p className="mt-2 text-sm text-muted-foreground">Analysis ready. Open this video to review detections.</p>}
         {playing?.id === video.id && <div id={`video-panel-${video.id}`} className="mt-4">
           <div className="relative inline-block max-w-full align-top">

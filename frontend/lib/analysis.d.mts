@@ -8,3 +8,4 @@ export function summarizeDetections(detections: Detection[], duration: number): 
   presence_intervals: [number, number][];
 };
 export function skipTarget(detections: Detection[], time: number, duration: number): number | null;
+export function formatElapsed(seconds: number): string;

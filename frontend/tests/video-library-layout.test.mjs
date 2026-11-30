@@ -56,3 +56,14 @@ test("library rows show saved analysis status before opening a video", () => {
   assert.match(badge.getText(source), /analyses\[video\.id\] \|\| video\.has_analysis \? "Analyzed" : "Not analyzed"/);
   assert.ok(badge.pos < toggle.pos, "status must be visible in the collapsed row");
 });
+
+test("only the running analysis shows an estimated wait and ticking elapsed time", () => {
+  const component = source.getText(source);
+  assert.match(component, /setAnalyzing\(id\);\s*setAnalysisStartedAt\(Date\.now\(\)\);\s*setElapsedSeconds\(0\)/);
+  assert.match(component, /if \(!analyzing\) return;[\s\S]*?window\.setInterval\([\s\S]*?window\.clearInterval\(timer\)/);
+  const [estimate] = elements("p", "Estimated wait");
+  assert.ok(estimate, "missing estimated wait while analyzing");
+  assert.match(estimate.getText(source), /Estimated wait: up to about 10 minutes/);
+  assert.match(estimate.getText(source), /formatElapsed\(elapsedSeconds\)/);
+  assert.match(component, /analyzing === video\.id && <p aria-live="off"/);
+});

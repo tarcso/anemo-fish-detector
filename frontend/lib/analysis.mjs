@@ -30,3 +30,7 @@ export function skipTarget(detections, time, duration) {
   if (next === undefined || next >= duration || next - time < 3) return null;
   return Math.max(time, next - 0.5);
 }
+
+export function formatElapsed(seconds) {
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+}

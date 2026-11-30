@@ -1,16 +1,69 @@
+import json
+import subprocess
+from types import SimpleNamespace
+
+import pytest
 from fastapi.testclient import TestClient
 
 from fishreview.auth import Account, current_account
 from fishreview.main import Settings, create_app
-from fishreview.uploads import UploadQuotaExceeded, parse_frame_rate
+from fishreview.uploads import GoogleUploadCloud, UploadQuotaExceeded, parse_frame_rate
 
 
 def test_invalid_video_frame_rate_is_rejected_as_validation_error():
-    import pytest
-
     with pytest.raises(ValueError, match="Invalid video metadata"):
         parse_frame_rate("0/0")
     assert parse_frame_rate("25/1") == 25.0
+
+
+def test_server_media_inspection_accepts_seventy_seconds_but_not_longer(monkeypatch):
+    class Blob:
+        size = 100
+        content_type = "video/mp4"
+        generation = 42
+
+        def reload(self, **kwargs):
+            pass
+
+        def download_to_filename(self, path, **kwargs):
+            with open(path, "wb") as file:
+                file.write(b"video")
+
+    duration = "60.04"
+
+    def probe(*args, **kwargs):
+        return SimpleNamespace(
+            stdout=json.dumps(
+                {
+                    "format": {"duration": duration, "format_name": "mov,mp4"},
+                    "streams": [
+                        {
+                            "codec_type": "video",
+                            "width": 1280,
+                            "height": 720,
+                            "avg_frame_rate": "25/1",
+                        }
+                    ],
+                }
+            ).encode()
+        )
+
+    monkeypatch.setattr(subprocess, "run", probe)
+    cloud = object.__new__(GoogleUploadCloud)
+    monkeypatch.setattr(
+        cloud, "bucket", SimpleNamespace(blob=lambda path: Blob()), raising=False
+    )
+    record = {
+        "object_path": "uploads/owner/video",
+        "size": 100,
+        "content_type": "video/mp4",
+    }
+    assert cloud.inspect(record)["duration"] == 60.04
+    duration = "70"
+    assert cloud.inspect(record)["duration"] == 70.0
+    duration = "70.001"
+    with pytest.raises(ValueError, match="Invalid video metadata"):
+        cloud.inspect(record)
 
 
 def test_upload_initiation_requires_configuration():

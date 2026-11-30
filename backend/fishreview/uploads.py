@@ -229,7 +229,7 @@ class GoogleUploadCloud:
         fps = parse_frame_rate(stream["avg_frame_rate"])
         if not (
             math.isfinite(duration)
-            and 0 < duration <= 60
+            and 0 < duration <= 70
             and 0 < width <= 16384
             and 0 < height <= 16384
             and math.isfinite(fps)
