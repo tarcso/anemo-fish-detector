@@ -1,0 +1,248 @@
+from fastapi.testclient import TestClient
+
+from fishreview.auth import Account, current_account
+from fishreview.main import Settings, create_app
+from fishreview.uploads import UploadQuotaExceeded, parse_frame_rate
+
+
+def test_invalid_video_frame_rate_is_rejected_as_validation_error():
+    import pytest
+
+    with pytest.raises(ValueError, match="Invalid video metadata"):
+        parse_frame_rate("0/0")
+    assert parse_frame_rate("25/1") == 25.0
+
+
+def test_upload_initiation_requires_configuration():
+    app = create_app(Settings())
+    app.dependency_overrides[current_account] = lambda: Account(uid="user-1")
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/uploads/initiate",
+            json={"filename": "fish.mp4", "content_type": "video/mp4", "size": 100},
+        )
+    assert response.status_code == 503
+
+
+def test_initiation_creates_owned_pending_record_and_scoped_upload():
+    class Cloud:
+        def create(self, record):
+            self.record = record
+
+        def sign(self, path, content_type, size):
+            self.signed = (path, content_type, size)
+            return "https://storage.googleapis.com/signed"
+
+    cloud = Cloud()
+    app = create_app(Settings(), upload_cloud=cloud)
+    app.dependency_overrides[current_account] = lambda: Account(uid="user-1")
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/uploads/initiate",
+            json={"filename": "fish.mp4", "content_type": "video/mp4", "size": 100},
+        )
+    assert response.status_code == 200
+    data = response.json()
+    assert cloud.record["uid"] == "user-1"
+    assert cloud.record["status"] == "pending"
+    assert cloud.record["object_path"].startswith("uploads/user-1/")
+    assert cloud.record["object_path"] == cloud.signed[0]
+    assert data["headers"]["x-goog-content-length-range"] == "100,100"
+    assert data["headers"]["x-goog-if-generation-match"] == "0"
+
+
+def test_daily_upload_quota_rejects_extra_attempts():
+    class Cloud:
+        def sign(self, path, content_type, size):
+            return "https://storage.googleapis.com/signed"
+
+        def create(self, record):
+            raise UploadQuotaExceeded
+
+    app = create_app(Settings(), upload_cloud=Cloud())
+    app.dependency_overrides[current_account] = lambda: Account(uid="owner")
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/uploads/initiate",
+            json={"filename": "fish.mp4", "content_type": "video/mp4", "size": 100},
+        )
+    assert response.status_code == 429
+
+
+def test_completion_checks_ownership_and_persists_server_media():
+    class Cloud:
+        def __init__(self):
+            self.record = {
+                "id": "a",
+                "uid": "owner",
+                "object_path": "uploads/owner/a",
+                "size": 100,
+                "content_type": "video/mp4",
+                "status": "pending",
+            }
+            self.saved = None
+
+        def get(self, upload_id):
+            return self.record if upload_id == "a" else None
+
+        def reserve_verification(self, upload_id, uid):
+            assert uid == "owner"
+            return True
+
+        def inspect(self, record):
+            return {
+                "duration": 12.0,
+                "resolution": {"width": 1920, "height": 1080},
+                "frame_rate": 25.0,
+                "generation": "42",
+            }
+
+        def complete(self, upload_id, metadata):
+            self.saved = metadata
+
+    cloud = Cloud()
+    app = create_app(Settings(), upload_cloud=cloud)
+    app.dependency_overrides[current_account] = lambda: Account(uid="other")
+    with TestClient(app) as client:
+        assert client.post("/api/uploads/a/complete").status_code == 404
+        app.dependency_overrides[current_account] = lambda: Account(uid="owner")
+        response = client.post("/api/uploads/a/complete")
+    assert response.status_code == 200
+    assert cloud.saved["status"] == "uploaded"
+    assert cloud.saved["duration"] == 12.0
+
+
+def test_verification_attempt_limit_skips_expensive_media_work():
+    class Cloud:
+        def get(self, upload_id):
+            return {
+                "id": upload_id,
+                "uid": "owner",
+                "object_path": f"uploads/owner/{upload_id}",
+                "status": "pending",
+            }
+
+        def reserve_verification(self, upload_id, uid):
+            assert uid == "owner"
+            return False
+
+        def inspect(self, record):
+            raise AssertionError("ffprobe should not run")
+
+    app = create_app(Settings(), upload_cloud=Cloud())
+    app.dependency_overrides[current_account] = lambda: Account(uid="owner")
+    with TestClient(app) as client:
+        response = client.post("/api/uploads/a/complete")
+    assert response.status_code == 429
+
+
+def test_completion_rejects_client_supplied_metadata():
+    class Cloud:
+        def get(self, upload_id):
+            return {
+                "id": upload_id,
+                "uid": "owner",
+                "object_path": f"uploads/owner/{upload_id}",
+                "status": "uploaded",
+            }
+
+    app = create_app(Settings(), upload_cloud=Cloud())
+    app.dependency_overrides[current_account] = lambda: Account(uid="owner")
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/uploads/a/complete", json={"uid": "owner", "duration": 1}
+        )
+    assert response.status_code == 422
+
+
+def test_library_lists_only_owners_completed_videos_without_storage_paths():
+    class Cloud:
+        def list_for_user(self, uid, page=0):
+            assert uid == "owner"
+            assert page == 0
+            return [
+                {
+                    "id": "a",
+                    "uid": "owner",
+                    "object_path": "uploads/owner/a",
+                    "status": "uploaded",
+                    "original_filename": "fish.mp4",
+                    "content_type": "video/mp4",
+                    "size": 100,
+                    "duration": 12,
+                    "timestamp": "2026-01-01T00:00:00Z",
+                },
+                {"id": "b", "uid": "owner", "status": "pending"},
+                {"id": "c", "uid": "other", "status": "uploaded"},
+            ]
+
+    app = create_app(Settings(), upload_cloud=Cloud())
+    app.dependency_overrides[current_account] = lambda: Account(uid="owner")
+    with TestClient(app) as client:
+        response = client.get("/api/videos")
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+    assert response.json() == [
+        {
+            "id": "a",
+            "filename": "fish.mp4",
+            "content_type": "video/mp4",
+            "size": 100,
+            "duration": 12,
+            "timestamp": "2026-01-01T00:00:00Z",
+        }
+    ]
+
+
+def test_library_requests_a_later_page_from_the_same_account():
+    class Cloud:
+        def list_for_user(self, uid, page=0):
+            assert uid == "owner"
+            assert page == 1
+            return []
+
+    app = create_app(Settings(), upload_cloud=Cloud())
+    app.dependency_overrides[current_account] = lambda: Account(uid="owner")
+    with TestClient(app) as client:
+        response = client.get("/api/videos?page=1")
+    assert response.status_code == 200
+    assert response.json() == []
+
+
+def test_playback_url_is_only_signed_for_the_owner_of_a_completed_video():
+    class Cloud:
+        def __init__(self):
+            self.record = {
+                "id": "a",
+                "uid": "owner",
+                "object_path": "uploads/owner/a",
+                "status": "uploaded",
+                "generation": "42",
+            }
+            self.signed = False
+
+        def get(self, upload_id):
+            return self.record if upload_id == "a" else None
+
+        def sign_read(self, record):
+            self.signed = True
+            assert record == self.record
+            return "https://storage.googleapis.com/private-video?signature=temporary"
+
+    cloud = Cloud()
+    app = create_app(Settings(), upload_cloud=cloud)
+    app.dependency_overrides[current_account] = lambda: Account(uid="other")
+    with TestClient(app) as client:
+        assert client.get("/api/videos/a/playback").status_code == 404
+        assert not cloud.signed
+        app.dependency_overrides[current_account] = lambda: Account(uid="owner")
+        cloud.record["status"] = "pending"
+        assert client.get("/api/videos/a/playback").status_code == 404
+        cloud.record["status"] = "uploaded"
+        response = client.get("/api/videos/a/playback")
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+    assert response.json() == {
+        "url": "https://storage.googleapis.com/private-video?signature=temporary"
+    }
+    assert cloud.signed
