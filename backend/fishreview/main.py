@@ -378,8 +378,8 @@ def create_app(
         cloud = get_upload_cloud()
         record = new_record(account.uid, body)
         try:
-            url = cloud.sign(record["object_path"], body.content_type, body.size)
             cloud.create(record)
+            url = cloud.sign(record["object_path"], body.content_type, body.size)
         except UploadQuotaExceeded:
             raise HTTPException(
                 status_code=429,

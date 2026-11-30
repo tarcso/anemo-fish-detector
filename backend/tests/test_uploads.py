@@ -107,7 +107,7 @@ def test_initiation_creates_owned_pending_record_and_scoped_upload():
 def test_daily_upload_quota_rejects_extra_attempts():
     class Cloud:
         def sign(self, path, content_type, size):
-            return "https://storage.googleapis.com/signed"
+            raise AssertionError("quota must be checked before signing")
 
         def create(self, record):
             raise UploadQuotaExceeded
