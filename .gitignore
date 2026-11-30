@@ -1,0 +1,40 @@
+# Local environment and credentials
+.env
+.env.*
+!.env.example
+*service-account*.json
+*serviceAccount*.json
+*firebase-adminsdk*.json
+application_default_credentials.json
+credentials/
+*.pem
+*.key
+
+# JavaScript / Next.js
+node_modules/
+.next/
+out/
+next-env.d.ts
+*.tsbuildinfo
+npm-debug.log*
+error.log
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.coverage
+
+# Local emulator and infrastructure state
+firebase-debug.log*
+*-debug.log
+firebase-export-*/
+.terraform/
+*.tfstate
+*.tfstate.*
+
+# Optional Playwright output
+playwright-report/
+test-results/

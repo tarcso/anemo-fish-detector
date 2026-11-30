@@ -1,0 +1,71 @@
+@import "tailwindcss";
+
+:root {
+  --background: #f3f7f7;
+  --foreground: #12292d;
+  --card: #ffffff;
+  --primary: #08685e;
+  --primary-foreground: #ffffff;
+  --muted: #e8f2ef;
+  --muted-foreground: #4a6468;
+  --border: #cdddda;
+  --ring: #08776d;
+  --destructive: #a01e35;
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-border: var(--border);
+  --color-ring: var(--ring);
+  --color-destructive: var(--destructive);
+}
+
+body {
+  background: var(--background);
+  color: var(--foreground);
+  font-family: Arial, Helvetica, sans-serif;
+}
+
+:where(a, button):focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 3px;
+}
+
+.water-panel {
+  isolation: isolate;
+  background:
+    radial-gradient(ellipse at 90% 18%, #14665d 0, transparent 56%),
+    linear-gradient(150deg, #0a333f 0%, #08272f 65%, #103e42 100%);
+}
+
+.depth-contours {
+  position: absolute;
+  z-index: -1;
+  width: min(40rem, 130%);
+  aspect-ratio: 9 / 7;
+  right: -16%;
+  bottom: 14%;
+  transform: rotate(-32deg);
+  border-radius: 47% 53% 58% 42%;
+  background: repeating-radial-gradient(
+    ellipse at 54% 49%,
+    transparent 0 17px,
+    #86d1c02e 18px 19px,
+    transparent 20px 27px
+  );
+  mask-image: radial-gradient(ellipse, #000 21%, transparent 73%);
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
