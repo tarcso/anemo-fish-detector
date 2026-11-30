@@ -125,27 +125,37 @@ def test_video_frames_rejects_oversized_stream_before_decoding(monkeypatch):
 
 
 def test_analyze_video_loads_pretrained_model_and_tracks_frames(monkeypatch):
+    import numpy as np
+
     from fishreview import analysis
 
     loaded = []
 
     class Model:
-        def __init__(self):
-            self.names = {0: "fish"}
+        def predict(self, frame, threshold):
+            assert tuple(frame[0, 0]) == (30, 20, 10)
+            return SimpleNamespace(
+                xyxy=np.array([[10, 20, 50, 60]]), confidence=np.array([0.91])
+            )
 
-        def track(self, frame, **options):
-            return [SimpleNamespace(boxes=[])]
-
-    def load(path):
+    def load(path, device):
+        assert device == "cpu"
         loaded.append(path)
         return Model()
 
-    monkeypatch.setitem(sys.modules, "ultralytics", SimpleNamespace(YOLO=load))
+    monkeypatch.setitem(sys.modules, "rfdetr", SimpleNamespace(from_checkpoint=load))
+    image = np.full((80, 100, 3), [10, 20, 30], dtype=np.uint8)
     monkeypatch.setattr(
-        analysis, "video_frames", lambda path: [(0.0, object(), 100, 80)]
+        analysis,
+        "video_frames",
+        lambda path: [(0.0, image, 100, 80), (0.2, image, 100, 80)],
     )
-    assert analyze_video("video.mp4", "brackish.pt") == {"detections": []}
-    assert loaded == ["brackish.pt"]
+    detections = analyze_video("video.mp4", "fish.pth")["detections"]
+    assert loaded == ["fish.pth"]
+    assert detections == [
+        {"time": time, "box": [0.1, 0.25, 0.5, 0.75], "confidence": 0.91, "track_id": 1}
+        for time in (0.0, 0.2)
+    ]
 
 
 def test_summary_counts_distinct_tracks_concurrency_and_presence_intervals():

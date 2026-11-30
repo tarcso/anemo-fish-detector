@@ -1,4 +1,4 @@
-"""Install checksum-pinned underwater YOLO weights at build time."""
+"""Install checksum-pinned Community Fish Detector weights at build time."""
 
 import hashlib
 import os
@@ -8,10 +8,10 @@ from pathlib import Path
 from urllib.request import urlopen
 
 MODEL_URL = (
-    "https://huggingface.co/dronefreak/brackish-yolov8s/resolve/"
-    "53d3a378bf5a3c65fd9d438bc34f04b01bf186f5/best.pt"
+    "https://github.com/filippovarini/community-fish-detector/releases/download/"
+    "2026.07.06-release/cfd-rf-detr-nano-640-2026.02.02.cp-011.20260706-release.pth"
 )
-MODEL_SHA256 = "2a96029dbbe0477e3cf6dc9f0427d0400037c884ff4d4b4573e4dfe0de86090b"
+MODEL_SHA256 = "e3eac301b778e251c3826eae247cc783e1f2dab3fd71a18de92bf3e8999c6f10"
 
 
 def fetch_model(url: str, target: Path, checksum: str) -> None:

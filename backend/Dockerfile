@@ -14,7 +14,7 @@ COPY pyproject.toml uv.lock ./
 RUN uv sync --locked --no-cache --no-dev --no-install-project
 COPY fishreview/ ./fishreview/
 COPY scripts/fetch_model.py ./scripts/fetch_model.py
-RUN python scripts/fetch_model.py /app/models/brackish-yolov8s.pt
+RUN python scripts/fetch_model.py /app/models/cfd-nano.pth
 
 EXPOSE 80
 CMD ["sh", "-c", "exec /app/.venv/bin/uvicorn fishreview.main:app --host 0.0.0.0 --port ${PORT:-80}"]

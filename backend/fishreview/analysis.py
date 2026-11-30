@@ -76,15 +76,54 @@ def analyze_frames(frames, model):
 
 
 def analyze_video(path, model_path):
-    """Run pretrained YOLO and ByteTrack on a local video file."""
-    from ultralytics import YOLO
+    """Track the Community Fish Detector's single fish class with ByteTrack."""
+    import cv2
+    import numpy as np
+    from rfdetr import from_checkpoint
+    from ultralytics.engine.results import Boxes
+    from ultralytics.trackers.byte_tracker import BYTETracker
+    from ultralytics.utils import ROOT, YAML, IterableSimpleNamespace
 
-    return analyze_frames(video_frames(path), YOLO(model_path))
+    model = from_checkpoint(model_path, device="cpu")
+    tracker = BYTETracker(
+        IterableSimpleNamespace(**YAML.load(str(ROOT / "cfg/trackers/bytetrack.yaml")))
+    )
+    detections = []
+    for time, frame, width, height in video_frames(path):
+        prediction = model.predict(
+            cv2.cvtColor(frame, cv2.COLOR_BGR2RGB), threshold=0.1
+        )
+        data = np.column_stack(
+            (
+                prediction.xyxy,
+                prediction.confidence,
+                np.zeros(len(prediction.confidence)),
+            )
+        ).astype(np.float32)
+        for *_, track_id, score, _class_id, index in tracker.update(
+            Boxes(data, (height, width))
+        ):
+            box = prediction.xyxy[int(index)]
+            detections.append(
+                {
+                    "time": round(time, 3),
+                    "box": [
+                        round(float(coordinate) / dimension, 6)
+                        for coordinate, dimension in zip(
+                            box, (width, height, width, height)
+                        )
+                    ],
+                    "confidence": round(float(score), 6),
+                    "track_id": int(track_id),
+                }
+            )
+    return {"detections": detections}
 
 
 def run_bounded_analysis(path, model_path):
     """Kill the inference worker before its Firestore reservation can expire."""
     import json
+    import os
     import subprocess
     import sys
     import tempfile
@@ -104,6 +143,7 @@ def run_bounded_analysis(path, model_path):
                 ],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
+                env={**os.environ, "OMP_NUM_THREADS": "2", "OPENBLAS_NUM_THREADS": "2"},
                 check=True,
                 timeout=180,
             )

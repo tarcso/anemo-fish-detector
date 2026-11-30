@@ -39,7 +39,7 @@ class Settings(BaseSettings):
     frontend_origin: str = "http://localhost:3000"
     upload_bucket: str = ""
     upload_signing_service_account: str = ""
-    model_path: str = "/app/models/brackish-yolov8s.pt"
+    model_path: str = "/app/models/cfd-nano.pth"
 
 
 class CompleteRequest(BaseModel):
