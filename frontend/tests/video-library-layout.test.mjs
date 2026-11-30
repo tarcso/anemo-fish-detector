@@ -48,3 +48,11 @@ test("closing or switching a video pauses playback immediately", () => {
   const toggle = component.slice(component.indexOf("async function toggleVideo"), component.indexOf("async function analyze"));
   assert.match(toggle, /if \(!user\) return;\s*videoRef\.current\?\.pause\(\);\s*if \(playing\?\.id === id\)/);
 });
+
+test("library rows show saved analysis status before opening a video", () => {
+  const [badge] = elements("span", "Not analyzed");
+  const [toggle] = elements("button", "Open video");
+  assert.ok(badge && toggle);
+  assert.match(badge.getText(source), /analyses\[video\.id\] \|\| video\.has_analysis \? "Analyzed" : "Not analyzed"/);
+  assert.ok(badge.pos < toggle.pos, "status must be visible in the collapsed row");
+});

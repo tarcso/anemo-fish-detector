@@ -172,7 +172,22 @@ def test_library_lists_only_owners_completed_videos_without_storage_paths():
                     "duration": 12,
                     "timestamp": "2026-01-01T00:00:00Z",
                 },
-                {"id": "b", "uid": "owner", "status": "pending"},
+                {
+                    "id": "b",
+                    "uid": "owner",
+                    "object_path": "uploads/owner/b",
+                    "status": "uploaded",
+                    "original_filename": "reviewed.mp4",
+                    "content_type": "video/mp4",
+                    "size": 200,
+                    "duration": 8,
+                    "timestamp": "2026-01-02T00:00:00Z",
+                    "analysis": {
+                        "path": "analysis/owner/b/result.json",
+                        "generation": "2",
+                    },
+                },
+                {"id": "pending", "uid": "owner", "status": "pending"},
                 {"id": "c", "uid": "other", "status": "uploaded"},
             ]
 
@@ -190,7 +205,17 @@ def test_library_lists_only_owners_completed_videos_without_storage_paths():
             "size": 100,
             "duration": 12,
             "timestamp": "2026-01-01T00:00:00Z",
-        }
+            "has_analysis": False,
+        },
+        {
+            "id": "b",
+            "filename": "reviewed.mp4",
+            "content_type": "video/mp4",
+            "size": 200,
+            "duration": 8,
+            "timestamp": "2026-01-02T00:00:00Z",
+            "has_analysis": True,
+        },
     ]
 
 

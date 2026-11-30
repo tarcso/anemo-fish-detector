@@ -141,6 +141,7 @@ def create_app(
                 "size": record["size"],
                 "duration": record["duration"],
                 "timestamp": record["timestamp"],
+                "has_analysis": bool(record.get("analysis")),
             }
             for record in records
             if record.get("uid") == account.uid

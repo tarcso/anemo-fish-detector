@@ -5,6 +5,7 @@ export type LibraryVideo = {
   size: number;
   duration: number;
   timestamp: string;
+  has_analysis: boolean;
 };
 
 export function listVideos(api: string, token: string, fetcher?: typeof fetch, page?: number): Promise<LibraryVideo[]>;

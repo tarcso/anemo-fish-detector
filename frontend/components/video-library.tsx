@@ -126,7 +126,10 @@ export function VideoLibrary() {
     {!loading && !error && videos.length === 0 && <p>No videos yet. Upload one to get started.</p>}
     <ul className="space-y-4">
       {videos.map((video) => <li key={video.id} className="rounded-xl border border-border bg-card p-4">
-        <p className="break-all font-semibold">{video.filename}</p>
+        <div className="flex flex-wrap items-center gap-2">
+          <p className="break-all font-semibold">{video.filename}</p>
+          <span className="rounded-full border border-border px-2 py-0.5 text-xs text-muted-foreground">{analyses[video.id] || video.has_analysis ? "Analyzed" : "Not analyzed"}</span>
+        </div>
         <p className="text-sm text-muted-foreground">{Math.round(video.duration)} seconds · {(video.size / 1024 / 1024).toFixed(2)} MiB</p>
         <button type="button" className="mt-3 rounded-lg bg-primary px-4 py-2 font-semibold text-primary-foreground" aria-expanded={playing?.id === video.id} aria-controls={`video-panel-${video.id}`} onClick={() => void toggleVideo(video.id)}>
           {playing?.id === video.id ? "Close video" : "Open video"}
