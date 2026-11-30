@@ -104,6 +104,21 @@ def test_browser_can_send_authorization_header(client):
     assert response.headers["Access-Control-Allow-Origin"] == "http://localhost:3000"
 
 
+def test_local_frontend_accepts_both_loopback_hostnames():
+    settings = Settings(frontend_origin="http://localhost:3001")
+    with TestClient(create_app(settings)) as client:
+        response = client.options(
+            "/api/videos",
+            headers={
+                "Origin": "http://127.0.0.1:3001",
+                "Access-Control-Request-Method": "GET",
+                "Access-Control-Request-Headers": "authorization",
+            },
+        )
+    assert response.status_code == 200
+    assert response.headers["Access-Control-Allow-Origin"] == "http://127.0.0.1:3001"
+
+
 def test_emulator_requires_demo_project(monkeypatch):
     monkeypatch.setenv("FIREBASE_AUTH_EMULATOR_HOST", "127.0.0.1:9099")
     settings = Settings(

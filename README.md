@@ -1,6 +1,6 @@
-# FishReview — Phase 1
+# FishReview — Phase 2
 
-FishReview provides email/password authentication and a protected workspace with Upload and Video Library placeholders. There is no video upload, storage, or detection functionality in this phase. The frontend uses Next.js, TypeScript, Tailwind CSS, shadcn-style components and Firebase Auth; the API uses FastAPI and Firebase Admin.
+FishReview provides email/password authentication, private direct video uploads, and an account-scoped Video Library with signed playback. There is no fish detection functionality yet. The frontend uses Next.js, TypeScript, Tailwind CSS, shadcn-style components and Firebase Auth; the API uses FastAPI and Firebase Admin.
 
 ## Local setup
 
@@ -25,9 +25,23 @@ Requirements: Node.js 20.19 or later, npm, Python 3.12 or later, and [uv](https:
    npm run dev
    ```
 
-Open http://localhost:3000. Register or sign in, visit both workspace placeholders, and log out. Password reset emails depend on Firebase project configuration. Authentication persists in browser local storage. Client-side route protection hides workspace content while the session is restored; it is not a security boundary for API data. The API independently verifies the Firebase ID token supplied as a bearer token at `GET /api/me`; `GET /health` is public and reports process liveness only, not Firebase readiness. When the Firebase project ID is absent, `/api/me` returns 503; successful token verification also requires working Firebase credentials and network access. Token verification does not check revocation.
+Open http://localhost:3000. Register or sign in, visit Upload and Video Library, and log out. Password reset emails depend on Firebase project configuration. Authentication persists in browser local storage. Client-side route protection hides workspace content while the session is restored; it is not a security boundary for API data. The API independently verifies the Firebase ID token supplied as a bearer token at `GET /api/me`; `GET /health` is public and reports process liveness only, not Firebase readiness. When the Firebase project ID is absent, `/api/me` returns 503; successful token verification also requires working Firebase credentials and network access. Token verification does not check revocation.
 
 For an Auth emulator, use the same `demo-*` project ID on both sides, set the optional loopback emulator variables shown in both examples, and start a separately installed and configured Firebase Auth emulator. Never use emulator mode for a real project. Emulator accounts and emails are local to the emulator.
+
+## Phase 2 upload configuration
+
+Uploads remain disabled (503) until `FIREBASE_PROJECT_ID`, `UPLOAD_BUCKET`, and `UPLOAD_SIGNING_SERVICE_ACCOUNT` are set. Set the bucket to the existing private fishreview bucket name and the signer to the approved service account email; the API uses the default Firestore database in the Firebase project. Use Application Default Credentials, not a service-account key. Install `ffprobe` in the API runtime and confirm it is on PATH. No resources or permissions are provisioned by this repository.
+
+Before enabling uploads, separately review and approve these cloud changes:
+
+- The API runtime identity needs Firestore document create/get/update permissions for the default database (`datastore.entities.create`, `datastore.entities.get`, `datastore.entities.update`) and `storage.objects.get` on the bucket to inspect and download uploads. Firestore server clients use IAM, not Firestore security rules; ensure client access rules do not allow users to modify these records.
+- The signing service account needs `storage.objects.create` and `storage.objects.get` on the bucket (Object Creator and Object Viewer are predefined options for uploads and playback). The API runtime identity needs `iam.serviceAccounts.signBlob` on that signer (Service Account Token Creator includes broader permissions); the IAM Service Account Credentials API must be enabled. Use managed identity/ADC; signing does not require a downloaded key. See [Google's signing guidance](https://docs.cloud.google.com/storage/docs/access-control/signing-urls-with-helpers) and [signBlob guidance](https://docs.cloud.google.com/storage/docs/authentication/creating-signatures).
+- Configure the bucket's XML API CORS for the exact frontend origins, method `PUT`, and headers `Content-Type`, `x-goog-content-length-range`, and `x-goog-if-generation-match`. Test preflight separately after approval. See [Cloud Storage CORS](https://docs.cloud.google.com/storage/docs/cross-origin) and [configuration examples](https://docs.cloud.google.com/storage/docs/cors-configurations). Keep public access disabled.
+
+Each video must be MP4, MOV, or WebM, no larger than 250 MiB and at most 60 seconds. A 10-minute V4 URL permits one create-only PUT with the declared exact byte count. The API records a pending upload and, on completion, checks object size/type, downloads the specific generation and probes the real container and video stream with ffprobe. Server verification downloads up to 250 MiB to temporary storage per concurrent completion; provision disk, memory, timeout and concurrency accordingly. Firestore stores the verified generation, duration, dimensions, frame rate and status. Signed URLs are bearer capabilities until expiry: do not log or share them. Upload and verification can incur Storage, Firestore, network and compute charges; cost depends on usage. Failed or abandoned attempts can leave pending documents or private objects; no automatic cleanup is configured. Establish an approved lifecycle and quotas before production. A retry after uncertain transfer may create another pending object.
+
+Unit tests use fake cloud boundaries. A separate live development smoke test verified Firebase authentication, a signed upload, server-side media verification, account-scoped listing, and signed playback against the configured private bucket; its temporary account, object, and document were removed. This does not verify a deployed environment. Before production, test the full flow in that environment and review ffprobe isolation, quotas, and rate limits for untrusted media.
 
 ## Checks
 
