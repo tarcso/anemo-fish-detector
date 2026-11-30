@@ -110,7 +110,7 @@ export function VideoLibrary() {
     }
   }
 
-  async function analyze(id: string) {
+  async function analyze(id: string, rerun: boolean) {
     if (!user || analyzing || deletingId) return;
     const api = resolveAnalysisApiUrl(process.env.NEXT_PUBLIC_ANALYSIS_API_URL, process.env.NEXT_PUBLIC_API_URL, window.location.hostname);
     if (!api) { setError("Analysis API configuration is unavailable."); return; }
@@ -121,10 +121,14 @@ export function VideoLibrary() {
     const version = (analysisVersion.current[id] ?? 0) + 1;
     analysisVersion.current[id] = version;
     try {
-      const result = await analyzeVideo(api, await user.getIdToken(), id);
-      if (version === analysisVersion.current[id]) setAnalyses((previous) => ({ ...previous, [id]: result }));
-    } catch {
-      setError("Could not analyze this video. Please try again.");
+      const result = await analyzeVideo(api, await user.getIdToken(), id, { rerun });
+      if (version === analysisVersion.current[id]) {
+        setAnalyses((previous) => ({ ...previous, [id]: result }));
+        if (playing?.id === id) setSelectedTrack(null);
+      }
+    } catch (error) {
+      setError(error instanceof Error && error.message === "Analysis attempt limit reached for this video."
+        ? error.message : "Could not analyze this video. Please try again.");
     } finally {
       setAnalyzing(null);
     }
@@ -177,8 +181,8 @@ export function VideoLibrary() {
         <button type="button" className="mt-3 rounded-lg bg-primary px-4 py-2 font-semibold text-primary-foreground" aria-expanded={playing?.id === video.id} aria-controls={`video-panel-${video.id}`} disabled={deletingId !== null} onClick={() => void toggleVideo(video.id)}>
           {playing?.id === video.id ? "Close video" : "Open video"}
         </button>
-        <button type="button" className="ml-3 mt-3 rounded-lg border border-border px-4 py-2" disabled={analyzing !== null || deletingId !== null} onClick={() => void analyze(video.id)}>
-          {analyzing === video.id ? "Analyzing…" : "Analyze"}
+        <button type="button" className="ml-3 mt-3 rounded-lg border border-border px-4 py-2" disabled={analyzing !== null || deletingId !== null} onClick={() => void analyze(video.id, Boolean(analyses[video.id] || video.has_analysis))}>
+          {analyzing === video.id ? "Analyzing…" : analyses[video.id] || video.has_analysis ? "Analyze again" : "Analyze"}
         </button>
         <button type="button" className="ml-3 mt-3 rounded-lg border border-destructive px-4 py-2 text-destructive" disabled={analyzing !== null || deletingId !== null} onClick={() => void removeVideo(video)} aria-label={`Delete video ${video.filename}`}>
           {deletingId === video.id ? "Deleting…" : "Delete video"}

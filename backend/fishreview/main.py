@@ -219,6 +219,7 @@ def create_app(
         video_id: str,
         response: Response,
         account: Annotated[Account, Depends(current_account)],
+        rerun: bool = False,
     ):
         response.headers["Cache-Control"] = "no-store"
         cloud = get_upload_cloud()
@@ -246,7 +247,10 @@ def create_app(
                 status_code=422, detail="Video resolution is too large for analysis."
             )
         try:
-            state, lease = cloud.reserve_analysis(video_id, account.uid)
+            if rerun:
+                state, lease = cloud.reserve_analysis(video_id, account.uid, rerun=True)
+            else:
+                state, lease = cloud.reserve_analysis(video_id, account.uid)
         except (GoogleAPICallError, GoogleAuthError, RequestException, OSError):
             raise HTTPException(
                 status_code=503, detail="Analysis is unavailable."

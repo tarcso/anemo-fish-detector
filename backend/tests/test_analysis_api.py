@@ -27,8 +27,10 @@ def test_analyze_only_runs_on_owned_uploaded_video_and_persists_results():
             with open(path, "wb") as file:
                 file.write(b"video")
 
-        def reserve_analysis(self, video_id, uid):
+        def reserve_analysis(self, video_id, uid, *, rerun=False):
             assert video_id == "a" and uid == "owner"
+            if self.saved is not None and not rerun:
+                return "ready", None
             return self.state, "lease-1"
 
         def renew_analysis(self, video_id, lease):
@@ -66,8 +68,11 @@ def test_analyze_only_runs_on_owned_uploaded_video_and_persists_results():
         assert ran == []
         app.dependency_overrides[current_account] = lambda: Account(uid="owner")
         response = client.post("/api/videos/a/analyze")
+        assert response.status_code == 200
+        assert len(ran) == 1
+        response = client.post("/api/videos/a/analyze?rerun=true")
     assert response.status_code == 200
-    assert len(ran) == 1
+    assert len(ran) == 2
     assert cloud.renewed >= 1
     assert cloud.saved["summary"]["unique_track_count"] == 1
     assert cloud.saved["summary"]["presence_intervals"] == [[1.0, 1.2]]

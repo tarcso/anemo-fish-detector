@@ -49,6 +49,43 @@ def test_firestore_reservation_is_single_flight_and_limits_retries(monkeypatch):
     assert cloud.reserve_analysis("video", "owner") == ("busy", None)
 
 
+def test_saved_analysis_can_be_rerun_under_the_same_lease_and_attempt_limits(
+    monkeypatch,
+):
+    from google.cloud import firestore
+
+    monkeypatch.setattr(firestore, "transactional", lambda function: function)
+    pointer = {"path": "analysis/owner/video/result.json", "generation": "2"}
+    record = {
+        "id": "video",
+        "uid": "owner",
+        "status": "uploaded",
+        "generation": "42",
+        "analysis": pointer,
+        "analysis_state": "ready",
+        "analysis_attempts": 1,
+    }
+    document = SimpleNamespace(
+        get=lambda **_: SimpleNamespace(exists=True, to_dict=record.copy)
+    )
+    cloud = object.__new__(GoogleUploadCloud)
+    cloud.db = SimpleNamespace(
+        collection=lambda _: SimpleNamespace(document=lambda _: document),
+        transaction=lambda: SimpleNamespace(
+            update=lambda _, fields: record.update(fields)
+        ),
+    )
+    assert cloud.reserve_analysis("video", "owner") == ("ready", None)
+    state, lease = cloud.reserve_analysis("video", "owner", rerun=True)
+    assert state == "reserved" and lease
+    assert record["analysis"] == pointer
+    assert cloud.reserve_analysis("video", "owner", rerun=True) == ("busy", None)
+    cloud.release_analysis("video", lease)
+    assert cloud.reserve_analysis("video", "owner", rerun=True)[0] == "reserved"
+    cloud.release_analysis("video", record["analysis_lease"])
+    assert cloud.reserve_analysis("video", "owner", rerun=True) == ("limit", None)
+
+
 def test_active_lease_is_renewed_only_by_its_owner(monkeypatch):
     from google.cloud import firestore
 

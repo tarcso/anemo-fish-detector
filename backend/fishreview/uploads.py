@@ -1,3 +1,4 @@
+import logging
 from datetime import UTC, datetime, timedelta
 from fractions import Fraction
 from urllib.parse import quote
@@ -318,7 +319,7 @@ class GoogleUploadCloud:
             retry=None,
         )
 
-    def reserve_analysis(self, video_id, uid):
+    def reserve_analysis(self, video_id, uid, *, rerun=False):
         from google.cloud import firestore
 
         document = self.db.collection("uploads").document(video_id)
@@ -337,7 +338,7 @@ class GoogleUploadCloud:
                 return "missing", None
             if record.get("analysis_state") == "deleting":
                 return "busy", None
-            if record.get("analysis"):
+            if record.get("analysis") and not rerun:
                 return "ready", None
             started = record.get("analysis_started_at")
             now = datetime.now(UTC)
@@ -406,6 +407,8 @@ class GoogleUploadCloud:
         import json
 
         import requests
+        from google.api_core.exceptions import GoogleAPICallError, NotFound
+        from google.auth.exceptions import GoogleAuthError
         from google.cloud import firestore
 
         path = f"analysis/{quote(record['uid'], safe='')}/{record['id']}/{uuid4()}.json"
@@ -439,8 +442,37 @@ class GoogleUploadCloud:
             transaction.update(
                 document, {"analysis": pointer, "analysis_state": "ready"}
             )
+            return current.get("analysis")
 
-        finish(self.db.transaction())
+        previous = finish(self.db.transaction())
+        if previous:
+            try:
+                previous_path = previous["path"]
+                previous_generation = int(previous["generation"])
+                if (
+                    previous_path.startswith(path.rsplit("/", 1)[0] + "/")
+                    and previous_generation > 0
+                ):
+                    self.bucket.blob(
+                        previous_path, generation=previous_generation
+                    ).delete(
+                        if_generation_match=previous_generation, timeout=30, retry=None
+                    )
+            except NotFound:
+                pass
+            except (
+                GoogleAPICallError,
+                GoogleAuthError,
+                requests.RequestException,
+                OSError,
+                KeyError,
+                TypeError,
+                ValueError,
+                AttributeError,
+            ):
+                logging.getLogger(__name__).warning(
+                    "Could not remove superseded analysis."
+                )
         return pointer
 
     def read_analysis(self, record):

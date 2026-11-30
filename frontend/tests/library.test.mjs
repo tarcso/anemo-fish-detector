@@ -41,9 +41,11 @@ test("analysis requests carry the current token and POST waits for inference", a
     return { ok: true, json: async () => ({ detections: [], duration: 5 }) };
   };
   assert.deepEqual(await getAnalysis("https://api.test", "token", "a", fetcher), { detections: [], duration: 5 });
-  await analyzeVideo("https://api.test", "token", "a", fetcher);
+  await analyzeVideo("https://api.test", "token", "a", { fetcher });
+  await analyzeVideo("https://api.test", "token", "a", { rerun: true, fetcher });
   assert.equal(calls[0].url, "https://api.test/api/videos/a/analysis");
   assert.equal(calls[1].url, "https://api.test/api/videos/a/analyze");
+  assert.equal(calls[2].url, "https://api.test/api/videos/a/analyze?rerun=true");
   assert.equal(calls[1].options.method, "POST");
   assert.equal(calls[1].options.headers.Authorization, "Bearer token");
   assert.equal(calls[1].options.redirect, "error");

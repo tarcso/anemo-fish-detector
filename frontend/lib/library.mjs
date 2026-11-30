@@ -38,15 +38,16 @@ export async function getAnalysis(api, token, id, fetcher = fetch) {
   return response.json();
 }
 
-export async function analyzeVideo(api, token, id, fetcher = fetch) {
-  const response = await fetcher(`${api}/api/videos/${encodeURIComponent(id)}/analyze`, {
+export async function analyzeVideo(api, token, id, { rerun = false, fetcher = fetch } = {}) {
+  const response = await fetcher(`${api}/api/videos/${encodeURIComponent(id)}/analyze${rerun ? "?rerun=true" : ""}`, {
     method: "POST",
     headers: { Authorization: `Bearer ${token}` },
     redirect: "error",
     cache: "no-store",
     signal: AbortSignal.timeout(ANALYSIS_TIMEOUT_MS),
   });
-  if (!response.ok) throw new Error("Could not analyze video.");
+  if (response.status === 429) throw new Error("Analysis attempt limit reached for this video.");
+  if (!response.ok) throw new Error("Could not analyze this video. Please try again.");
   return response.json();
 }
 
