@@ -15,6 +15,14 @@ export function resolveApiUrl(value, pageHostname) {
   }
 }
 
+export function resolveAnalysisApiUrl(value, fallback, pageHostname) {
+  const localPage = loopback(pageHostname);
+  const productionApi = "https://fishreview-api-tshhnjycjq-ew.a.run.app";
+  const origin = resolveApiUrl(value || (localPage ? fallback : productionApi), pageHostname);
+  if (!origin) return null;
+  return localPage || new URL(origin).hostname !== pageHostname ? origin : null;
+}
+
 export async function checkApiSession(value, pageHostname, user, refresh, signal) {
   const apiUrl = resolveApiUrl(value, pageHostname);
   if (!apiUrl) return "configuration";

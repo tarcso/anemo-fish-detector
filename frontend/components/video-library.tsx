@@ -1,10 +1,11 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import { useAuth } from "@/components/auth-provider";
-import { resolveApiUrl } from "@/lib/api-session.mjs";
-import { listVideos, playbackUrl, type LibraryVideo } from "@/lib/library.mjs";
+import { resolveAnalysisApiUrl, resolveApiUrl } from "@/lib/api-session.mjs";
+import { filterDetections, skipTarget, summarizeDetections, visibleAt } from "@/lib/analysis.mjs";
+import { analyzeVideo, getAnalysis, listVideos, playbackUrl, type Analysis, type LibraryVideo } from "@/lib/library.mjs";
 
 export function VideoLibrary() {
   const auth = useAuth();
@@ -16,6 +17,18 @@ export function VideoLibrary() {
   const [hasMore, setHasMore] = useState(false);
   const [error, setError] = useState("");
   const [playing, setPlaying] = useState<{ id: string; url: string } | null>(null);
+  const [analyses, setAnalyses] = useState<Record<string, Analysis>>({});
+  const [analyzing, setAnalyzing] = useState<string | null>(null);
+  const [threshold, setThreshold] = useState(0.25);
+  const [selectedTrack, setSelectedTrack] = useState<number | null>(null);
+  const [currentTime, setCurrentTime] = useState(0);
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const playRequest = useRef(0);
+  const analysisVersion = useRef<Record<string, number>>({});
+  const currentAnalysis = playing ? analyses[playing.id] : null;
+  const detections = useMemo(() => currentAnalysis ? filterDetections(currentAnalysis.detections, threshold, selectedTrack) : [], [currentAnalysis, threshold, selectedTrack]);
+  const summary = currentAnalysis ? summarizeDetections(detections, currentAnalysis.duration) : null;
+  const nextAction = currentAnalysis ? skipTarget(detections, currentTime, currentAnalysis.duration) : null;
 
   useEffect(() => {
     if (!user) return;
@@ -53,15 +66,48 @@ export function VideoLibrary() {
 
   async function play(id: string) {
     if (!user) return;
+    const request = ++playRequest.current;
+    const version = analysisVersion.current[id] ?? 0;
     setError("");
     setPlaying(null);
+    setCurrentTime(0);
+    setSelectedTrack(null);
     const api = resolveApiUrl(process.env.NEXT_PUBLIC_API_URL, window.location.hostname);
     if (!api) { setError("API configuration is unavailable."); return; }
     try {
       const url = await playbackUrl(api, await user.getIdToken(), id);
+      if (request !== playRequest.current) return;
       setPlaying({ id, url });
     } catch {
+      if (request !== playRequest.current) return;
       setError("Could not play this video. Please try again.");
+      return;
+    }
+    try {
+      const saved = await getAnalysis(api, await user.getIdToken(), id);
+      if (request !== playRequest.current || version !== (analysisVersion.current[id] ?? 0)) return;
+      if (saved) setAnalyses((previous) => ({ ...previous, [id]: saved }));
+    } catch {
+      if (request !== playRequest.current || version !== (analysisVersion.current[id] ?? 0)) return;
+      setError("Playback is available, but analysis could not be loaded.");
+    }
+  }
+
+  async function analyze(id: string) {
+    if (!user || analyzing) return;
+    const api = resolveAnalysisApiUrl(process.env.NEXT_PUBLIC_ANALYSIS_API_URL, process.env.NEXT_PUBLIC_API_URL, window.location.hostname);
+    if (!api) { setError("Analysis API configuration is unavailable."); return; }
+    setAnalyzing(id);
+    setError("");
+    const version = (analysisVersion.current[id] ?? 0) + 1;
+    analysisVersion.current[id] = version;
+    try {
+      const result = await analyzeVideo(api, await user.getIdToken(), id);
+      if (version === analysisVersion.current[id]) setAnalyses((previous) => ({ ...previous, [id]: result }));
+    } catch {
+      setError("Could not analyze this video. Please try again.");
+    } finally {
+      setAnalyzing(null);
     }
   }
 
@@ -78,7 +124,33 @@ export function VideoLibrary() {
         <button type="button" className="mt-3 rounded-lg bg-primary px-4 py-2 font-semibold text-primary-foreground" onClick={() => void play(video.id)}>
           Play {video.filename}
         </button>
-        {playing?.id === video.id && <video key={playing.url} className="mt-4 max-h-[70vh] w-full" controls autoPlay preload="metadata" src={playing.url} aria-label={video.filename} />}
+        <button type="button" className="ml-3 mt-3 rounded-lg border border-border px-4 py-2" disabled={analyzing !== null} onClick={() => void analyze(video.id)}>
+          {analyzing === video.id ? "Analyzing…" : "Analyze"}
+        </button>
+        {analyses[video.id] && playing?.id !== video.id && <p className="mt-2 text-sm text-muted-foreground">Analysis ready. Play this video to review detections.</p>}
+        {playing?.id === video.id && <div className="mt-4">
+          <div className="relative inline-block max-w-full align-top">
+            <video ref={videoRef} key={playing.url} className="block max-h-[70vh] max-w-full" controls autoPlay preload="metadata" src={playing.url} aria-label={video.filename} onTimeUpdate={(event) => setCurrentTime(event.currentTarget.currentTime)} onSeeked={(event) => setCurrentTime(event.currentTarget.currentTime)} />
+            <div className="pointer-events-none absolute inset-0" aria-hidden="true">
+              {visibleAt(detections, currentTime).map((detection, index) => <div key={`${detection.track_id}-${index}`} className="absolute border-2 border-lime-400" style={{ left: `${detection.box[0] * 100}%`, top: `${detection.box[1] * 100}%`, width: `${(detection.box[2] - detection.box[0]) * 100}%`, height: `${(detection.box[3] - detection.box[1]) * 100}%` }}>
+                <span className="absolute -top-6 left-0 whitespace-nowrap bg-lime-400 px-1 text-xs font-bold text-black">#{detection.track_id ?? "?"} · {Math.round(detection.confidence * 100)}%</span>
+              </div>)}
+            </div>
+          </div>
+          {currentAnalysis && <div className="mt-4 space-y-3">
+            <div className="flex flex-wrap items-center gap-4">
+              <label>Confidence ≥ {Math.round(threshold * 100)}% <input type="range" min="0.1" max="1" step="0.05" value={threshold} onChange={(event) => setThreshold(Number(event.target.value))} aria-label="Confidence threshold" /></label>
+              <label>Fish track <select className="rounded border border-border bg-background p-1" value={selectedTrack ?? "all"} onChange={(event) => setSelectedTrack(event.target.value === "all" ? null : Number(event.target.value))}>
+                <option value="all">All tracks</option>
+                {[...new Set(currentAnalysis.detections.map((d) => d.track_id).filter((id): id is number => id !== null))].sort((a, b) => a - b).map((id) => <option key={id} value={id}>Track #{id}</option>)}
+              </select></label>
+            </div>
+            <p>Unique tracks: {summary?.unique_track_count} · MaxN: {summary?.max_n} · Presence: {summary?.presence_intervals.map(([start, end]) => `${start.toFixed(1)}–${end.toFixed(1)}s`).join(", ") || "none"}</p>
+            {nextAction !== null && <button type="button" className="rounded-lg bg-primary px-4 py-2 font-semibold text-primary-foreground" onClick={() => { if (videoRef.current) videoRef.current.currentTime = nextAction; }}>
+              Skip to Action
+            </button>}
+          </div>}
+        </div>}
       </li>)}
     </ul>
     {hasMore && <button type="button" className="mt-4 rounded-lg border border-border px-4 py-2" disabled={loadingMore} onClick={() => void loadMore()}>

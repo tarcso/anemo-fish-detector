@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import { strict as assert } from "node:assert";
-import { listVideos, playbackUrl } from "../lib/library.mjs";
+import { ANALYSIS_TIMEOUT_MS, analyzeVideo, getAnalysis, listVideos, playbackUrl } from "../lib/library.mjs";
 
 test("library requests only the signed-in user's videos and validates playback destination", async () => {
   const calls = [];
@@ -31,4 +31,21 @@ test("library can request another page without changing the authenticated user",
     return { ok: true, json: async () => [] };
   };
   assert.deepEqual(await listVideos("https://api.example.test", "id-token", fetcher, 1), []);
+});
+
+test("analysis requests carry the current token and POST waits for inference", async () => {
+  assert.equal(ANALYSIS_TIMEOUT_MS, 660000);
+  const calls = [];
+  const fetcher = async (url, options) => {
+    calls.push({ url, options });
+    return { ok: true, json: async () => ({ detections: [], duration: 5 }) };
+  };
+  assert.deepEqual(await getAnalysis("https://api.test", "token", "a", fetcher), { detections: [], duration: 5 });
+  await analyzeVideo("https://api.test", "token", "a", fetcher);
+  assert.equal(calls[0].url, "https://api.test/api/videos/a/analysis");
+  assert.equal(calls[1].url, "https://api.test/api/videos/a/analyze");
+  assert.equal(calls[1].options.method, "POST");
+  assert.equal(calls[1].options.headers.Authorization, "Bearer token");
+  assert.equal(calls[1].options.redirect, "error");
+  assert.equal(await getAnalysis("https://api.test", "token", "missing", async () => ({ status: 404, ok: false })), null);
 });

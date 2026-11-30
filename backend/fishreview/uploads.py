@@ -245,3 +245,153 @@ class GoogleUploadCloud:
 
     def complete(self, upload_id, metadata):
         self.db.collection("uploads").document(upload_id).update(metadata)
+
+    def download_video(self, record, path):
+        blob = self.bucket.blob(
+            record["object_path"], generation=int(record["generation"])
+        )
+        blob.download_to_filename(
+            path,
+            if_generation_match=int(record["generation"]),
+            timeout=60,
+            retry=None,
+        )
+
+    def reserve_analysis(self, video_id, uid):
+        from google.cloud import firestore
+
+        document = self.db.collection("uploads").document(video_id)
+
+        @firestore.transactional
+        def reserve(transaction):
+            snapshot = document.get(transaction=transaction)
+            record = snapshot.to_dict() if snapshot.exists else None
+            if (
+                not record
+                or record.get("id") != video_id
+                or record.get("uid") != uid
+                or record.get("status") != "uploaded"
+                or not record.get("generation")
+            ):
+                return "missing", None
+            if record.get("analysis"):
+                return "ready", None
+            started = record.get("analysis_started_at")
+            now = datetime.now(UTC)
+            if (
+                record.get("analysis_state") == "running"
+                and isinstance(started, datetime)
+                and now - started < timedelta(minutes=10)
+            ):
+                return "busy", None
+            attempts = record.get("analysis_attempts", 0)
+            if attempts >= 3:
+                return "limit", None
+            lease = str(uuid4())
+            transaction.update(
+                document,
+                {
+                    "analysis_state": "running",
+                    "analysis_lease": lease,
+                    "analysis_started_at": now,
+                    "analysis_attempts": attempts + 1,
+                },
+            )
+            return "reserved", lease
+
+        return reserve(self.db.transaction())
+
+    def release_analysis(self, video_id, lease):
+        from google.cloud import firestore
+
+        document = self.db.collection("uploads").document(video_id)
+
+        @firestore.transactional
+        def release(transaction):
+            snapshot = document.get(transaction=transaction)
+            record = snapshot.to_dict() if snapshot.exists else None
+            if (
+                record
+                and record.get("analysis_state") == "running"
+                and record.get("analysis_lease") == lease
+            ):
+                transaction.update(document, {"analysis_state": "failed"})
+
+        release(self.db.transaction())
+
+    def renew_analysis(self, video_id, lease):
+        from google.cloud import firestore
+
+        document = self.db.collection("uploads").document(video_id)
+
+        @firestore.transactional
+        def renew(transaction):
+            snapshot = document.get(transaction=transaction)
+            record = snapshot.to_dict() if snapshot.exists else None
+            if (
+                not record
+                or record.get("analysis_state") != "running"
+                or record.get("analysis_lease") != lease
+            ):
+                return False
+            transaction.update(document, {"analysis_started_at": datetime.now(UTC)})
+            return True
+
+        return renew(self.db.transaction())
+
+    def write_analysis(self, record, result, lease):
+        import json
+
+        import requests
+        from google.cloud import firestore
+
+        path = f"analysis/{quote(record['uid'], safe='')}/{record['id']}/{uuid4()}.json"
+        data = json.dumps(result, separators=(",", ":"), allow_nan=False).encode(
+            "utf-8"
+        )
+        if len(data) > 4 * 1024 * 1024:
+            raise ValueError("Analysis exceeds storage limit.")
+        url = self.sign(path, "application/json", len(data))
+        requests.put(
+            url,
+            data=data,
+            headers=headers("application/json", len(data)),
+            timeout=60,
+        ).raise_for_status()
+        blob = self.bucket.blob(path)
+        blob.reload(timeout=20, retry=None)
+        pointer = {"path": path, "generation": str(blob.generation)}
+        document = self.db.collection("uploads").document(record["id"])
+
+        @firestore.transactional
+        def finish(transaction):
+            snapshot = document.get(transaction=transaction)
+            current = snapshot.to_dict() if snapshot.exists else None
+            if (
+                not current
+                or current.get("analysis_state") != "running"
+                or current.get("analysis_lease") != lease
+            ):
+                raise ValueError("Analysis reservation expired.")
+            transaction.update(
+                document, {"analysis": pointer, "analysis_state": "ready"}
+            )
+
+        finish(self.db.transaction())
+        return pointer
+
+    def read_analysis(self, record):
+        import json
+
+        pointer = record["analysis"]
+        prefix = f"analysis/{quote(record['uid'], safe='')}/{record['id']}/"
+        if not pointer["path"].startswith(prefix):
+            raise ValueError("Invalid analysis path.")
+        generation = int(pointer["generation"])
+        blob = self.bucket.blob(pointer["path"], generation=generation)
+        data = blob.download_as_bytes(
+            if_generation_match=generation, timeout=30, retry=None
+        )
+        if len(data) > 4 * 1024 * 1024:
+            raise ValueError("Analysis exceeds storage limit.")
+        return json.loads(data)

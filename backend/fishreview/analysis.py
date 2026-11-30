@@ -1,5 +1,7 @@
 """Fish detection and tracking for short underwater videos."""
 
+MAX_ANALYSIS_PIXELS = 1920 * 1080
+
 
 def video_frames(path):
     """Yield sampled frames with their timestamps in the original video."""
@@ -10,6 +12,10 @@ def video_frames(path):
         capture.release()
         raise ValueError("Could not open video for analysis.")
     try:
+        width = capture.get(cv2.CAP_PROP_FRAME_WIDTH)
+        height = capture.get(cv2.CAP_PROP_FRAME_HEIGHT)
+        if not (width > 0 and height > 0 and width * height <= MAX_ANALYSIS_PIXELS):
+            raise ValueError("Video resolution is unsupported for analysis.")
         fps = capture.get(cv2.CAP_PROP_FPS) or 30
         stride = max(1, round(fps / 5))
         index = 0
@@ -17,11 +23,13 @@ def video_frames(path):
             ok, image = capture.read()
             if not ok:
                 break
+            frame_height, frame_width = image.shape[:2]
+            if frame_width * frame_height > MAX_ANALYSIS_PIXELS:
+                raise ValueError("Video resolution is unsupported for analysis.")
             if index % stride == 0:
                 milliseconds = capture.get(cv2.CAP_PROP_POS_MSEC)
                 time = milliseconds / 1000 if milliseconds > 0 else index / fps
-                height, width = image.shape[:2]
-                yield time, image, width, height
+                yield time, image, frame_width, frame_height
             index += 1
     finally:
         capture.release()
@@ -74,6 +82,38 @@ def analyze_video(path, model_path):
     return analyze_frames(video_frames(path), YOLO(model_path))
 
 
+def run_bounded_analysis(path, model_path):
+    """Kill the inference worker before its Firestore reservation can expire."""
+    import json
+    import subprocess
+    import sys
+    import tempfile
+    from pathlib import Path
+
+    with tempfile.TemporaryDirectory() as directory:
+        output = Path(directory) / "analysis.json"
+        try:
+            subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "fishreview.analysis",
+                    path,
+                    model_path,
+                    str(output),
+                ],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=True,
+                timeout=180,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise ValueError("Video analysis timed out.") from exc
+        if output.stat().st_size > 4 * 1024 * 1024:
+            raise ValueError("Analysis exceeds storage limit.")
+        return json.loads(output.read_text())
+
+
 def summarize(detections, duration, threshold=0.25):
     """Summarize tracks and fish-visible periods at the selected confidence."""
     visible = [d for d in detections if d["confidence"] >= threshold]
@@ -94,3 +134,19 @@ def summarize(detections, duration, threshold=0.25):
         ),
         "presence_intervals": intervals,
     }
+
+
+def run_cli(path, model_path, output):
+    import json
+    import resource
+    from pathlib import Path
+
+    # The decoder may change resolution mid-stream before OpenCV can inspect a frame.
+    resource.setrlimit(resource.RLIMIT_AS, (3 * 1024**3, 3 * 1024**3))
+    Path(output).write_text(json.dumps(analyze_video(path, model_path)))
+
+
+if __name__ == "__main__":
+    import sys
+
+    run_cli(sys.argv[1], sys.argv[2], sys.argv[3])

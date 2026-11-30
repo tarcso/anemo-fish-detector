@@ -1,7 +1,18 @@
+import json
+import subprocess
 import sys
 from types import SimpleNamespace
 
-from fishreview.analysis import analyze_frames, analyze_video, summarize, video_frames
+import pytest
+
+from fishreview.analysis import (
+    analyze_frames,
+    analyze_video,
+    run_bounded_analysis,
+    run_cli,
+    summarize,
+    video_frames,
+)
 
 
 def test_tracking_emits_timestamped_fish_boxes_and_ids():
@@ -46,7 +57,13 @@ def test_video_frames_samples_at_five_fps_and_keeps_source_timestamps(monkeypatc
             return True
 
         def get(self, field):
-            return 10 if field == 1 else (self.index - 1) * 100
+            if field == 1:
+                return 10
+            if field == 3:
+                return 100
+            if field == 4:
+                return 80
+            return (self.index - 1) * 100
 
         def read(self):
             if self.index == 6:
@@ -62,12 +79,48 @@ def test_video_frames_samples_at_five_fps_and_keeps_source_timestamps(monkeypatc
         sys.modules,
         "cv2",
         SimpleNamespace(
-            VideoCapture=lambda path: capture, CAP_PROP_FPS=1, CAP_PROP_POS_MSEC=2
+            VideoCapture=lambda path: capture,
+            CAP_PROP_FPS=1,
+            CAP_PROP_POS_MSEC=2,
+            CAP_PROP_FRAME_WIDTH=3,
+            CAP_PROP_FRAME_HEIGHT=4,
         ),
     )
     frames = list(video_frames("video.mp4"))
     assert [item[0] for item in frames] == [0, 0.2, 0.4]
     assert [(item[2], item[3]) for item in frames] == [(100, 80)] * 3
+    assert capture.released
+
+
+def test_video_frames_rejects_oversized_stream_before_decoding(monkeypatch):
+    class Capture:
+        released = False
+
+        def isOpened(self):
+            return True
+
+        def get(self, field):
+            return 16384
+
+        def read(self):
+            raise AssertionError("Large frames must not be decoded")
+
+        def release(self):
+            self.released = True
+
+    capture = Capture()
+    monkeypatch.setitem(
+        sys.modules,
+        "cv2",
+        SimpleNamespace(
+            VideoCapture=lambda path: capture,
+            CAP_PROP_FRAME_WIDTH=1,
+            CAP_PROP_FRAME_HEIGHT=2,
+            CAP_PROP_FPS=3,
+        ),
+    )
+    with pytest.raises(ValueError, match="resolution"):
+        list(video_frames("large.mp4"))
     assert capture.released
 
 
@@ -108,3 +161,34 @@ def test_summary_counts_distinct_tracks_concurrency_and_presence_intervals():
         "max_n": 2,
         "presence_intervals": [[0.0, 0.4], [4.0, 4.2]],
     }
+
+
+def test_analysis_worker_has_a_hard_deadline(monkeypatch, tmp_path):
+    def timed_out(command, **options):
+        assert command[:3] == [sys.executable, "-m", "fishreview.analysis"]
+        assert options["timeout"] <= 180
+        raise subprocess.TimeoutExpired(command, options["timeout"])
+
+    monkeypatch.setattr(subprocess, "run", timed_out)
+    with pytest.raises(ValueError, match="timed out"):
+        run_bounded_analysis(str(tmp_path / "video.mp4"), "model.pt")
+
+
+def test_worker_limits_address_space_before_decoding(monkeypatch, tmp_path):
+    from fishreview import analysis
+
+    limits = []
+    monkeypatch.setattr("resource.setrlimit", lambda kind, value: limits.append(value))
+    monkeypatch.setattr(
+        analysis,
+        "analyze_video",
+        lambda path, model: (
+            {"detections": []}
+            if limits
+            else (_ for _ in ()).throw(AssertionError("no memory cap"))
+        ),
+    )
+    result = tmp_path / "result.json"
+    run_cli("sample.mp4", "model.pt", result)
+    assert limits == [(3 * 1024**3, 3 * 1024**3)]
+    assert json.loads(result.read_text()) == {"detections": []}

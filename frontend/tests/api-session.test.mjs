@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { checkApiSession, resolveApiUrl } from "../lib/api-session.mjs";
+import { checkApiSession, resolveAnalysisApiUrl, resolveApiUrl } from "../lib/api-session.mjs";
 
 test("API URLs require HTTPS or loopback HTTP on a loopback page", () => {
   for (const value of [undefined, "", "garbage", "http://api.example.com", "http://localhost:8000", "https://localhost:8000", "https://user:pass@example.com", "https://example.com/?x=1"]) {
@@ -10,6 +10,12 @@ test("API URLs require HTTPS or loopback HTTP on a loopback page", () => {
   assert.equal(resolveApiUrl("http://localhost:8000/", "localhost"), "http://localhost:8000");
   assert.equal(resolveApiUrl("http://[::1]:8000", "[::1]"), "http://[::1]:8000");
   assert.equal(resolveApiUrl("http://192.168.1.1", "localhost"), null);
+});
+
+test("production analysis uses a dedicated HTTPS API origin, never the Vercel rewrite", () => {
+  assert.equal(resolveAnalysisApiUrl(undefined, "https://fish.example.com", "fish.example.com"), "https://fishreview-api-tshhnjycjq-ew.a.run.app");
+  assert.equal(resolveAnalysisApiUrl("https://api.example.com", "https://fish.example.com", "fish.example.com"), "https://api.example.com");
+  assert.equal(resolveAnalysisApiUrl(undefined, "http://localhost:8000", "localhost"), "http://localhost:8000");
 });
 
 test("invalid configuration never requests a token or sends a request", async () => {

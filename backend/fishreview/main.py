@@ -2,6 +2,8 @@ import logging
 import os
 import re
 import subprocess
+import tempfile
+import threading
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Annotated, Literal
@@ -16,6 +18,7 @@ from pydantic import BaseModel, ConfigDict
 from pydantic_settings import BaseSettings
 from requests.exceptions import RequestException
 
+from .analysis import MAX_ANALYSIS_PIXELS, run_bounded_analysis, summarize
 from .auth import Account, current_account
 from .uploads import (
     VIDEO_TYPES,
@@ -36,6 +39,7 @@ class Settings(BaseSettings):
     frontend_origin: str = "http://localhost:3000"
     upload_bucket: str = ""
     upload_signing_service_account: str = ""
+    model_path: str = "/app/models/brackish-yolov8s.pt"
 
 
 class CompleteRequest(BaseModel):
@@ -46,7 +50,9 @@ class Health(BaseModel):
     status: Literal["ok"] = "ok"
 
 
-def create_app(settings: Settings | None = None, upload_cloud=None) -> FastAPI:
+def create_app(
+    settings: Settings | None = None, upload_cloud=None, analysis_runner=None
+) -> FastAPI:
     settings = settings or Settings()
 
     @asynccontextmanager
@@ -179,6 +185,159 @@ def create_app(settings: Settings | None = None, upload_cloud=None) -> FastAPI:
                 status_code=503, detail="Video playback is unavailable."
             ) from None
         return {"url": url}
+
+    @app.post("/api/videos/{video_id}/analyze")
+    def analyze(
+        video_id: str,
+        response: Response,
+        account: Annotated[Account, Depends(current_account)],
+    ):
+        response.headers["Cache-Control"] = "no-store"
+        cloud = get_upload_cloud()
+        try:
+            record = cloud.get(video_id)
+        except (GoogleAPICallError, GoogleAuthError, RequestException, OSError):
+            raise HTTPException(
+                status_code=503, detail="Video is unavailable."
+            ) from None
+        if (
+            not record
+            or record.get("id") != video_id
+            or record.get("uid") != account.uid
+            or record.get("status") != "uploaded"
+            or not record.get("generation")
+            or record.get("object_path") != object_path(account.uid, video_id)
+        ):
+            raise HTTPException(status_code=404, detail="Video not found.")
+        resolution = record.get("resolution") or {}
+        if (
+            resolution.get("width", 0) * resolution.get("height", 0)
+            > MAX_ANALYSIS_PIXELS
+        ):
+            raise HTTPException(
+                status_code=422, detail="Video resolution is too large for analysis."
+            )
+        try:
+            state, lease = cloud.reserve_analysis(video_id, account.uid)
+        except (GoogleAPICallError, GoogleAuthError, RequestException, OSError):
+            raise HTTPException(
+                status_code=503, detail="Analysis is unavailable."
+            ) from None
+        if state == "missing":
+            raise HTTPException(status_code=404, detail="Video not found.")
+        if state == "ready":
+            try:
+                return cloud.read_analysis(cloud.get(video_id))
+            except (
+                GoogleAPICallError,
+                GoogleAuthError,
+                RequestException,
+                OSError,
+                ValueError,
+            ):
+                raise HTTPException(
+                    status_code=503, detail="Analysis is unavailable."
+                ) from None
+        if state == "busy":
+            raise HTTPException(status_code=409, detail="Analysis is already running.")
+        if state == "limit":
+            raise HTTPException(
+                status_code=429, detail="Analysis attempt limit reached."
+            )
+        if state != "reserved" or not lease:
+            raise HTTPException(status_code=503, detail="Analysis is unavailable.")
+        stop_heartbeat = threading.Event()
+        heartbeat = None
+        try:
+            if not cloud.renew_analysis(video_id, lease):
+                raise ValueError("Analysis reservation expired.")
+
+            def keep_alive():
+                while not stop_heartbeat.wait(30):
+                    try:
+                        if not cloud.renew_analysis(video_id, lease):
+                            return
+                    except (
+                        GoogleAPICallError,
+                        GoogleAuthError,
+                        RequestException,
+                        OSError,
+                    ):
+                        logger.warning("Analysis lease renewal failed.")
+
+            heartbeat = threading.Thread(target=keep_alive, daemon=True)
+            heartbeat.start()
+            with tempfile.TemporaryDirectory() as directory:
+                path = f"{directory}/video"
+                cloud.download_video(record, path)
+                tracked = (analysis_runner or run_bounded_analysis)(
+                    path, settings.model_path
+                )
+            result = {
+                **tracked,
+                "duration": record["duration"],
+                "summary": summarize(tracked["detections"], record["duration"]),
+            }
+            cloud.write_analysis(record, result, lease)
+        except (
+            GoogleAPICallError,
+            GoogleAuthError,
+            RequestException,
+            OSError,
+            ValueError,
+            RuntimeError,
+            subprocess.SubprocessError,
+        ) as exc:
+            logger.warning("Analysis failed: %s", type(exc).__name__)
+            try:
+                cloud.release_analysis(video_id, lease)
+            except (GoogleAPICallError, GoogleAuthError, RequestException, OSError):
+                logger.warning("Could not release analysis reservation.")
+            raise HTTPException(
+                status_code=503, detail="Video analysis is unavailable."
+            ) from None
+        finally:
+            stop_heartbeat.set()
+            if heartbeat is not None:
+                heartbeat.join(timeout=1)
+        return result
+
+    @app.get("/api/videos/{video_id}/analysis")
+    def get_analysis(
+        video_id: str,
+        response: Response,
+        account: Annotated[Account, Depends(current_account)],
+    ):
+        response.headers["Cache-Control"] = "no-store"
+        cloud = get_upload_cloud()
+        try:
+            record = cloud.get(video_id)
+        except (GoogleAPICallError, GoogleAuthError, RequestException, OSError):
+            raise HTTPException(
+                status_code=503, detail="Analysis is unavailable."
+            ) from None
+        if (
+            not record
+            or record.get("id") != video_id
+            or record.get("uid") != account.uid
+            or record.get("status") != "uploaded"
+            or not record.get("generation")
+            or record.get("object_path") != object_path(account.uid, video_id)
+            or not record.get("analysis")
+        ):
+            raise HTTPException(status_code=404, detail="Analysis not found.")
+        try:
+            return cloud.read_analysis(record)
+        except (
+            GoogleAPICallError,
+            GoogleAuthError,
+            RequestException,
+            OSError,
+            ValueError,
+        ):
+            raise HTTPException(
+                status_code=503, detail="Analysis is unavailable."
+            ) from None
 
     def get_upload_cloud():
         if upload_cloud is not None:
