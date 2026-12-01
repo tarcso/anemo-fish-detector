@@ -1,5 +1,7 @@
 # FishReview
 
+Live app: https://anemo-fish-detector.vercel.app
+
 ## Chosen problem
 
 I focused on finding and following fish in short underwater videos, not identifying species. A user can privately upload a video, watch it, request analysis, inspect the detected boxes and follow one fish track at a time. If no relevant detection appears in the next three seconds, Skip to Action jumps to just before the next one. The user can also delete the video and its saved detections.
