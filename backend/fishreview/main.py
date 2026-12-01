@@ -6,6 +6,7 @@ import tempfile
 import threading
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
 from typing import Annotated, Literal
 from uuid import uuid4
 
@@ -20,6 +21,7 @@ from requests.exceptions import RequestException
 
 from .analysis import MAX_ANALYSIS_PIXELS, run_bounded_analysis, summarize
 from .auth import Account, current_account
+from .gpu_analysis import GpuAllowanceExhausted, queue_gpu_analysis
 from .uploads import (
     VIDEO_TYPES,
     GoogleUploadCloud,
@@ -33,6 +35,15 @@ from .uploads import (
 logger = logging.getLogger(__name__)
 
 
+def analysis_status(record):
+    state = record.get("analysis_state")
+    if state == "running":
+        started = record.get("analysis_started_at")
+        if not isinstance(started, datetime) or datetime.now(UTC) - started >= timedelta(minutes=10):
+            return "failed"
+    return state or ("ready" if record.get("analysis") else "idle")
+
+
 class Settings(BaseSettings):
     firebase_project_id: str = ""
     firebase_auth_emulator_host: str = ""
@@ -40,6 +51,8 @@ class Settings(BaseSettings):
     upload_bucket: str = ""
     upload_signing_service_account: str = ""
     model_path: str = "/app/models/cfd-nano.pth"
+    gpu_analysis_job: str = ""
+    gpu_run_reservation_ore: int = 0
 
 
 class CompleteRequest(BaseModel):
@@ -142,6 +155,7 @@ def create_app(
                 "duration": record["duration"],
                 "timestamp": record["timestamp"],
                 "has_analysis": bool(record.get("analysis")),
+                "analysis_status": analysis_status(record),
             }
             for record in records
             if record.get("uid") == account.uid
@@ -299,12 +313,26 @@ def create_app(
 
             heartbeat = threading.Thread(target=keep_alive, daemon=True)
             heartbeat.start()
-            with tempfile.TemporaryDirectory() as directory:
-                path = f"{directory}/video"
-                cloud.download_video(record, path)
-                tracked = (analysis_runner or run_bounded_analysis)(
-                    path, settings.model_path
+            if settings.gpu_analysis_job and analysis_runner is None:
+                queue_gpu_analysis(
+                    cloud.db,
+                    cloud.bucket,
+                    record,
+                    lease,
+                    settings.gpu_analysis_job,
+                    settings.gpu_run_reservation_ore,
+                    settings.firebase_project_id,
+                    settings.upload_signing_service_account,
                 )
+                response.status_code = 202
+                return {"status": "running"}
+            else:
+                with tempfile.TemporaryDirectory() as directory:
+                    path = f"{directory}/video"
+                    cloud.download_video(record, path)
+                    tracked = (analysis_runner or run_bounded_analysis)(
+                        path, settings.model_path
+                    )
             result = {
                 **tracked,
                 "duration": record["duration"],
@@ -318,13 +346,22 @@ def create_app(
             OSError,
             ValueError,
             RuntimeError,
+            TypeError,
             subprocess.SubprocessError,
+            GpuAllowanceExhausted,
         ) as exc:
             logger.warning("Analysis failed: %s", type(exc).__name__)
             try:
-                cloud.release_analysis(video_id, lease)
+                if isinstance(exc, GpuAllowanceExhausted):
+                    cloud.release_analysis(video_id, lease, restore_attempt=True)
+                else:
+                    cloud.release_analysis(video_id, lease)
             except (GoogleAPICallError, GoogleAuthError, RequestException, OSError):
                 logger.warning("Could not release analysis reservation.")
+            if isinstance(exc, GpuAllowanceExhausted):
+                raise HTTPException(
+                    status_code=429, detail="Weekly GPU analysis allowance reached."
+                ) from None
             raise HTTPException(
                 status_code=503, detail="Video analysis is unavailable."
             ) from None
@@ -339,6 +376,7 @@ def create_app(
         video_id: str,
         response: Response,
         account: Annotated[Account, Depends(current_account)],
+        status_only: bool = False,
     ):
         response.headers["Cache-Control"] = "no-store"
         cloud = get_upload_cloud()
@@ -355,8 +393,11 @@ def create_app(
             or record.get("status") != "uploaded"
             or not record.get("generation")
             or record.get("object_path") != object_path(account.uid, video_id)
-            or not record.get("analysis")
         ):
+            raise HTTPException(status_code=404, detail="Analysis not found.")
+        if status_only:
+            return {"status": analysis_status(record)}
+        if not record.get("analysis"):
             raise HTTPException(status_code=404, detail="Analysis not found.")
         try:
             return cloud.read_analysis(record)

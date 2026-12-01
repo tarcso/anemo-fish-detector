@@ -365,7 +365,7 @@ class GoogleUploadCloud:
 
         return reserve(self.db.transaction())
 
-    def release_analysis(self, video_id, lease):
+    def release_analysis(self, video_id, lease, *, restore_attempt=False):
         from google.cloud import firestore
 
         document = self.db.collection("uploads").document(video_id)
@@ -379,7 +379,12 @@ class GoogleUploadCloud:
                 and record.get("analysis_state") == "running"
                 and record.get("analysis_lease") == lease
             ):
-                transaction.update(document, {"analysis_state": "failed"})
+                updates = {"analysis_state": "failed"}
+                if restore_attempt:
+                    updates["analysis_attempts"] = max(
+                        0, record.get("analysis_attempts", 0) - 1
+                    )
+                transaction.update(document, updates)
 
         release(self.db.transaction())
 

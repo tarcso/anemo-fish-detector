@@ -75,7 +75,7 @@ def analyze_frames(frames, model):
     return {"detections": detections}
 
 
-def analyze_video(path, model_path):
+def analyze_video(path, model_path, *, device="cpu"):
     """Track the Community Fish Detector's single fish class with ByteTrack."""
     import cv2
     import numpy as np
@@ -84,7 +84,7 @@ def analyze_video(path, model_path):
     from ultralytics.trackers.byte_tracker import BYTETracker
     from ultralytics.utils import ROOT, YAML, IterableSimpleNamespace
 
-    model = from_checkpoint(model_path, device="cpu")
+    model = from_checkpoint(model_path, device=device)
     tracker = BYTETracker(
         IterableSimpleNamespace(**YAML.load(str(ROOT / "cfg/trackers/bytetrack.yaml")))
     )

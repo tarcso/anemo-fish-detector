@@ -6,6 +6,7 @@ export type LibraryVideo = {
   duration: number;
   timestamp: string;
   has_analysis: boolean;
+  analysis_status?: string;
 };
 
 export function listVideos(api: string, token: string, fetcher?: typeof fetch, page?: number): Promise<LibraryVideo[]>;
@@ -14,5 +15,6 @@ export type Detection = { time: number; box: [number, number, number, number]; c
 export type Analysis = { duration: number; detections: Detection[]; summary: { unique_track_count: number; max_n: number; presence_intervals: [number, number][] } };
 export function getAnalysis(api: string, token: string, id: string, fetcher?: typeof fetch): Promise<Analysis | null>;
 export function analyzeVideo(api: string, token: string, id: string, options?: { rerun?: boolean; fetcher?: typeof fetch }): Promise<Analysis>;
+export function waitForAnalysis(api: string, getToken: () => Promise<string>, id: string, signal?: AbortSignal): Promise<Analysis>;
 export function deleteVideo(api: string, token: string, id: string, fetcher?: typeof fetch): Promise<void>;
 export const ANALYSIS_TIMEOUT_MS: number;

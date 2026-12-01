@@ -259,6 +259,7 @@ def test_library_lists_only_owners_completed_videos_without_storage_paths():
             "duration": 12,
             "timestamp": "2026-01-01T00:00:00Z",
             "has_analysis": False,
+            "analysis_status": "idle",
         },
         {
             "id": "b",
@@ -268,6 +269,7 @@ def test_library_lists_only_owners_completed_videos_without_storage_paths():
             "duration": 8,
             "timestamp": "2026-01-02T00:00:00Z",
             "has_analysis": True,
+            "analysis_status": "ready",
         },
     ]
 

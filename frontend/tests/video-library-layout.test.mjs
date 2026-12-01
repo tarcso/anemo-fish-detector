@@ -85,5 +85,5 @@ test("other actions are disabled while deletion is pending", () => {
   const [analyze] = elements("button", "Analyze");
   assert.ok(open && analyze);
   assert.match(open.openingElement.getText(source), /disabled=\{deletingId !== null\}/);
-  assert.match(analyze.openingElement.getText(source), /disabled=\{analyzing !== null \|\| deletingId !== null\}/);
+  assert.match(analyze.openingElement.getText(source), /disabled=\{analyzing !== null \|\| deletingId !== null \|\| video\.analysis_status === "running"\}/);
 });

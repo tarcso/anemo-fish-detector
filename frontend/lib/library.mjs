@@ -46,9 +46,35 @@ export async function analyzeVideo(api, token, id, { rerun = false, fetcher = fe
     cache: "no-store",
     signal: AbortSignal.timeout(ANALYSIS_TIMEOUT_MS),
   });
-  if (response.status === 429) throw new Error("Analysis attempt limit reached for this video.");
+  if (response.status === 429) {
+    const body = await response.json().catch(() => null);
+    if (body?.detail === "Weekly GPU analysis allowance reached.") throw new Error(body.detail);
+    throw new Error("Analysis attempt limit reached for this video.");
+  }
   if (!response.ok) throw new Error("Could not analyze this video. Please try again.");
+  if (response.status === 202) return waitForAnalysis(api, () => Promise.resolve(token), id, undefined, fetcher);
   return response.json();
+}
+
+export async function waitForAnalysis(api, getToken, id, signal, fetcher = fetch) {
+  const deadline = Date.now() + ANALYSIS_TIMEOUT_MS;
+  while (Date.now() < deadline) {
+    signal?.throwIfAborted();
+    const token = await getToken();
+    const response = await fetcher(`${api}/api/videos/${encodeURIComponent(id)}/analysis?status_only=true`, {
+      headers: { Authorization: `Bearer ${token}` },
+      cache: "no-store", redirect: "error", signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(8000)]) : AbortSignal.timeout(8000),
+    });
+    if (!response.ok) throw new Error("Could not check analysis status.");
+    const { status } = await response.json();
+    if (status === "ready") {
+      const result = await getAnalysis(api, token, id, fetcher);
+      if (result) return result;
+    }
+    if (status !== "running") break;
+    await new Promise((resolve) => setTimeout(resolve, 3000));
+  }
+  throw new Error("Could not analyze this video. Please try again.");
 }
 
 export async function deleteVideo(api, token, id, fetcher = fetch) {

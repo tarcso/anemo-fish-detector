@@ -5,7 +5,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useAuth } from "@/components/auth-provider";
 import { resolveAnalysisApiUrl, resolveApiUrl } from "@/lib/api-session.mjs";
 import { filterDetections, formatElapsed, skipTarget, summarizeDetections, visibleAt } from "@/lib/analysis.mjs";
-import { analyzeVideo, deleteVideo, getAnalysis, listVideos, playbackUrl, type Analysis, type LibraryVideo } from "@/lib/library.mjs";
+import { analyzeVideo, deleteVideo, getAnalysis, listVideos, playbackUrl, waitForAnalysis, type Analysis, type LibraryVideo } from "@/lib/library.mjs";
 
 export function VideoLibrary() {
   const auth = useAuth();
@@ -48,6 +48,25 @@ export function VideoLibrary() {
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
   }, [user]);
+
+  useEffect(() => {
+    if (!user) return;
+    const api = resolveApiUrl(process.env.NEXT_PUBLIC_API_URL, window.location.hostname);
+    if (!api) return;
+    const controller = new AbortController();
+    for (const video of videos.filter((item) => item.analysis_status === "running")) {
+      void waitForAnalysis(api, () => user.getIdToken(), video.id, controller.signal).then((result) => {
+        if (controller.signal.aborted) return;
+        setAnalyses((previous) => ({ ...previous, [video.id]: result }));
+        setVideos((previous) => previous.map((item) => item.id === video.id ? { ...item, analysis_status: "ready", has_analysis: true } : item));
+      }).catch(() => {
+        if (controller.signal.aborted) return;
+        setVideos((previous) => previous.map((item) => item.id === video.id ? { ...item, analysis_status: "failed" } : item));
+        setError("Could not recover the analysis result. Reload to check its status.");
+      });
+    }
+    return () => controller.abort();
+  }, [user, videos]);
 
   useEffect(() => {
     if (!analyzing) return;
@@ -127,7 +146,7 @@ export function VideoLibrary() {
         if (playing?.id === id) setSelectedTrack(null);
       }
     } catch (error) {
-      setError(error instanceof Error && error.message === "Analysis attempt limit reached for this video."
+      setError(error instanceof Error && ["Analysis attempt limit reached for this video.", "Weekly GPU analysis allowance reached."].includes(error.message)
         ? error.message : "Could not analyze this video. Please try again.");
     } finally {
       setAnalyzing(null);
@@ -181,8 +200,8 @@ export function VideoLibrary() {
         <button type="button" className="mt-3 rounded-lg bg-primary px-4 py-2 font-semibold text-primary-foreground" aria-expanded={playing?.id === video.id} aria-controls={`video-panel-${video.id}`} disabled={deletingId !== null} onClick={() => void toggleVideo(video.id)}>
           {playing?.id === video.id ? "Close video" : "Open video"}
         </button>
-        <button type="button" className="ml-3 mt-3 rounded-lg border border-border px-4 py-2" disabled={analyzing !== null || deletingId !== null} onClick={() => void analyze(video.id, Boolean(analyses[video.id] || video.has_analysis))}>
-          {analyzing === video.id ? "Analyzing…" : analyses[video.id] || video.has_analysis ? "Analyze again" : "Analyze"}
+        <button type="button" className="ml-3 mt-3 rounded-lg border border-border px-4 py-2" disabled={analyzing !== null || deletingId !== null || video.analysis_status === "running"} onClick={() => void analyze(video.id, Boolean(analyses[video.id] || video.has_analysis))}>
+          {analyzing === video.id || video.analysis_status === "running" ? "Analyzing…" : analyses[video.id] || video.has_analysis ? "Analyze again" : "Analyze"}
         </button>
         <button type="button" className="ml-3 mt-3 rounded-lg border border-destructive px-4 py-2 text-destructive" disabled={analyzing !== null || deletingId !== null} onClick={() => void removeVideo(video)} aria-label={`Delete video ${video.filename}`}>
           {deletingId === video.id ? "Deleting…" : "Delete video"}

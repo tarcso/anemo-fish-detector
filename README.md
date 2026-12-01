@@ -4,9 +4,15 @@
 
 I focused on finding and following fish in short underwater videos, not identifying species. A user can privately upload a video, watch it, request analysis, inspect the detected boxes and follow one fish track at a time. If no relevant detection appears in the next three seconds, Skip to Action jumps to just before the next one. The user can also delete the video and its saved detections.
 
-## How it works, and where it fails
+## Fish detection and tracking
 
-Analysis runs on demand. A pretrained Brackish YOLOv8s model examines roughly five frames per second, and ByteTrack links its detections across frames. The app saves boxes, timestamps, confidence scores and track IDs; MaxN is the most detections in one sampled frame. On my clips, the detector misses many real fish and produces mostly false positives. The tracker can connect those detections into plausible paths, but what it follows usually is not a fish. I probably chose the wrong model for this footage, so neither MaxN nor the track count is a trustworthy fish count. I have not measured accuracy on a labeled test set.
+I replaced Brackish YOLOv8s with Community Fish Detector (RF-DETR Nano), and I’m much happier with the results. On my harbour footage, it finds fish that the previous model missed, and ByteTrack follows individual fish across sampled frames. The app analyzes roughly five frames per second and saves boxes, timestamps, confidence scores, and track IDs so I can review each track.
+
+In murky water, the model can still miss fish that are barely visible. It can also mistake another animal for a fish, as it did with an octopus in one test clip. MaxN is the highest number of detections in a single sampled frame, not a verified fish count. I haven’t measured accuracy on a labeled test set.
+
+## Background analysis
+
+Analysis runs in a separate GPU job on Google Cloud Run. The API queues the job and returns without waiting for inference, so browsing, uploads, and playback stay on the CPU backend. I can reload the Video Library while a job is running and check its status without starting another run. “Analyze again” starts a fresh job, and the previous result stays available until the new one succeeds. The app reserves against a shared 50 DKK weekly GPU allowance before launching jobs; this is an app-level limit, not a cap on the entire Google Cloud bill.
 
 ## AI use and checks
 
@@ -14,6 +20,6 @@ I grilled with AI on the architecture and alternatives, then wrote a development
 
 ## With another week
 
-I would prototype the canvas I originally wanted: when a fish is missed, a reviewer could tap it and use SAM 2 to follow it forward and backward through the video. The reviewer could then confirm or delete boxes and entire tracks. I would also try a better fish detector, since a better correction tool alone will not fix all the false positives.
+I would prototype the canvas I originally wanted: when the model misses a fish, a reviewer could tap it and use SAM 2 to follow it forward and backward through the video. The reviewer could then confirm or delete boxes and entire tracks. I would also label a small set of clear and murky clips to measure where the model still misses fish or picks up false positives.
 
 Setup, cloud permissions and test instructions: [operations guide](docs/operations.md).
